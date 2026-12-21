@@ -1,0 +1,38 @@
+{# =====================================================================
+   admin_chapter_edit.html —— 编辑章节的表单页
+
+   后端传入的变量（来自 main.py 的 admin_chapter_edit_form 函数）：
+     chapter —— 要编辑的章节
+     book    —— 它所属的书（用来做标题和返回链接）
+
+   正文放在 <textarea> 里时要特别小心空白：
+     如果写成
+         <textarea>
+         {{ chapter.content }}
+         </textarea>
+     正文前后会多出换行符，每次保存都在给文章"加空行"。
+     正确写法是标签和内容紧挨着：<textarea>{{ chapter.content }}</textarea>
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}编辑章节 - {{ chapter.title }}{% endblock %}
+
+{% block content %}
+<h2>编辑章节《{{ chapter.title }}》</h2>
+<p class="hint">所属书籍：<a href="/book/{{ book.id }}">{{ book.title }}</a>　序号：{{ chapter.sort }}</p>
+
+<form method="post" action="/admin/chapter/{{ chapter.id }}/edit" class="form">
+    <label>章节名（必填）
+        <input type="text" name="title" required maxlength="100" value="{{ chapter.title }}">
+    </label>
+    <label>正文（必填）
+        <textarea name="content" rows="12" required>{{ chapter.content }}</textarea>
+    </label>
+    <button type="submit">保存修改</button>
+</form>
+
+<p>
+    <a href="/admin/book/{{ book.id }}/chapters">← 返回章节管理</a> ｜
+    <a href="/read/{{ chapter.id }}">阅读这一章</a>
+</p>
+{% endblock %}

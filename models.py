@@ -7,8 +7,10 @@ models.py —— 数据层，整个项目的地基
 3. 提供 get_db()，作为 FastAPI 的依赖，给每个请求发一个数据库会话
 4. 首次导入时自动建表（Base.metadata.create_all）
 
-说明：表结构一旦改动（比如加字段），最省事的做法是删掉 novel.db 重新跑 init_data.py；
-      正式项目会用 Alembic 做数据库迁移，这个项目暂时不需要。
+说明：create_all 只会新建缺失的表，**不会给已有表加字段**。
+      所以本项目的表结构改动，都配了一个迁移脚本（如 migrate_add_cover.py），
+      用 ALTER TABLE 给老数据库补字段，不需要删库重来。
+      正式项目会用 Alembic 统一管理迁移版本。
 """
 
 from pathlib import Path
@@ -68,6 +70,14 @@ class Book(Base):
     # 作者、简介：String 适合短文本，Text 适合长文本（简介可能比较长）
     author = Column(String)
     intro = Column(Text)
+
+    # 封面图：存的是"能在浏览器里直接访问的路径"，例如 /static/covers/ab12cd.jpg
+    # 为什么存路径而不是存图片本身？
+    #   图片是二进制大文件，存进数据库会让备份、查询都变慢；
+    #   业界常规做法是"文件放磁盘/对象存储，数据库只记地址"。
+    # 允许为空（nullable）：绝大多数书一开始都没有封面，
+    #   模板里用 {% if b.cover %} 判断，没有就显示"书名首字"的色块占位。
+    cover = Column(String, nullable=True)
 
     # 一对多关系声明（这句不产生数据库字段，只影响 Python 层怎么访问）：
     # 有了它，就可以写 book.chapters 直接拿到这本书的所有章节对象列表，

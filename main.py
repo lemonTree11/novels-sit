@@ -13,9 +13,10 @@ main.py —— mini读书站的程序入口
 """
 
 import math
+import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, Request, Depends, Form, Query
+from fastapi import FastAPI, Request, Depends, Form, Query, File, UploadFile, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -109,6 +110,82 @@ def _set_cookie(response, key: str, value: str) -> None:
         httponly=True,
         samesite="lax",
     )
+
+
+# ---------------------------------------------------------------------------
+# 封面图上传：保存 / 删除
+# ---------------------------------------------------------------------------
+# 设计要点（都是踩过坑才总结出来的）：
+#   1. 只认白名单里的扩展名 —— 否则用户能上传 .html / .svg，
+#      这些文件在浏览器里可能执行脚本，等于给自己开了个后门
+#   2. 限制大小 —— 不然一个 50MB 的图就能把服务器磁盘撑爆
+#   3. 用 uuid 重命名 —— 用户传上来的文件名可能是 "a b.jpg"、中文、
+#      甚至 "../../main.py"，直接用会覆盖项目文件（这叫路径穿越）
+#   4. 数据库只存相对路径 /static/covers/xxx.jpg，不存图片本身
+COVER_DIR = BASE_DIR / "static" / "covers"
+COVER_DIR.mkdir(parents=True, exist_ok=True)   # 首次运行自动建目录，省得手动创建
+
+ALLOWED_COVER_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+MAX_COVER_SIZE = 2 * 1024 * 1024              # 2MB
+COVER_URL_PREFIX = "/static/covers/"
+
+
+def save_cover(upload: UploadFile | None) -> str | None:
+    """
+    把上传的封面图存进 static/covers/，返回可以给网页用的路径。
+
+    返回 None 表示"这次没有选文件"，调用方应该保持原来的封面不变。
+    文件不合法时抛 HTTPException(400)，请求直接被拒，不会写任何东西。
+    """
+    # 用户没选文件时，浏览器也会提交一个 filename 为空的字段，要判掉
+    if upload is None or not upload.filename:
+        return None
+
+    ext = Path(upload.filename).suffix.lower()
+    if ext not in ALLOWED_COVER_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"封面只支持 {'、'.join(sorted(ALLOWED_COVER_EXTS))} 格式",
+        )
+
+    # 同步读文件内容。这里没用 await，因为路由函数是普通 def（不是 async def），
+    # FastAPI 会把整个函数丢到线程池里执行，阻塞读不会卡住事件循环。
+    content = upload.file.read()
+
+    # 空文件（0 字节）当作没传，避免存一个打不开的破图
+    if not content:
+        return None
+
+    if len(content) > MAX_COVER_SIZE:
+        raise HTTPException(status_code=400, detail="封面不能超过 2MB")
+
+    filename = f"{uuid.uuid4().hex}{ext}"   # 例：3f2a9c...e1.jpg，天然不重名
+    (COVER_DIR / filename).write_bytes(content)
+    return f"{COVER_URL_PREFIX}{filename}"
+
+
+def delete_cover_file(cover: str | None) -> None:
+    """
+    删除 static/covers/ 下的封面文件。
+
+    安全考虑：先确认路径确实以 /static/covers/ 开头，再确认解析后的真实路径
+    仍然在这个目录里面。否则数据库里被人写个 "../../main.py"，
+    我们就会把源码给删了。
+    """
+    if not cover or not cover.startswith(COVER_URL_PREFIX):
+        return
+
+    target = (COVER_DIR / cover[len(COVER_URL_PREFIX):]).resolve()
+    if target.parent != COVER_DIR.resolve():
+        return
+
+    try:
+        if target.is_file():
+            target.unlink()
+    except OSError:
+        # 文件删不掉（被占用、没权限）不该影响主流程：数据库记录删了就行，
+        # 最多留个没人引用的孤儿文件，比让用户看到 500 好得多。
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -413,11 +490,24 @@ def create_book(
     title: str = Form(..., min_length=1, max_length=100),
     author: str = Form("", max_length=100),      # 有默认值表示选填
     intro: str = Form("", max_length=1000),
+    # File(None) 表示"文件字段，可以不传"。
+    # 注意：只要路由里出现 File/UploadFile，就必须装 python-multipart，
+    # 否则启动就报错（表单和文件上传都是 multipart/form-data 格式）。
+    cover: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ):
     """处理"新增书籍"表单提交"""
+    # 先把封面存好，再建记录：这样万一图片不合法，
+    # 异常会在写库之前抛出，不会留下一条"没有书的空记录"
+    cover_url = save_cover(cover)
+
     # .strip() 去掉首尾空格，避免用户手滑输入一堆空格
-    book = Book(title=title.strip(), author=author.strip(), intro=intro.strip())
+    book = Book(
+        title=title.strip(),
+        author=author.strip(),
+        intro=intro.strip(),
+        cover=cover_url,
+    )
     db.add(book)
     db.commit()
 
@@ -428,6 +518,163 @@ def create_book(
     #   303 See Other 明确告诉浏览器"用 GET 去访问新地址"，
     #   用 302 的话某些情况下浏览器可能仍用 POST 访问新地址
     return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.get("/admin/book/{book_id}/edit")
+def admin_book_edit_form(request: Request, book_id: int, db: Session = Depends(get_db)):
+    """显示"编辑书籍"的表单，输入框里预填当前的书籍信息"""
+    book = db.get(Book, book_id)
+    if book is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        )
+    return templates.TemplateResponse(request, "admin_book_edit.html", {"book": book})
+
+
+@app.post("/admin/book/{book_id}/edit")
+def update_book(
+    book_id: int,
+    request: Request,
+    title: str = Form(..., min_length=1, max_length=100),
+    author: str = Form("", max_length=100),
+    intro: str = Form("", max_length=1000),
+    cover: UploadFile | None = File(None),
+    # 复选框：勾上了浏览器会提交 "on"，没勾则这个字段根本不出现，
+    # 所以给个默认值 "" 才不会报"缺少必填参数"
+    remove_cover: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """处理"编辑书籍"表单提交"""
+    book = db.get(Book, book_id)
+    if book is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        )
+
+    book.title = title.strip()
+    book.author = author.strip()
+    book.intro = intro.strip()
+
+    # 封面的三种情况，优先级从高到低：
+    #   1. 传了新图       → 换掉，并删掉旧文件（不然磁盘会越堆越多）
+    #   2. 勾了"删除封面" → 清空
+    #   3. 什么都没动     → 保持原样
+    new_cover = save_cover(cover)
+    if new_cover:
+        delete_cover_file(book.cover)
+        book.cover = new_cover
+    elif remove_cover:
+        delete_cover_file(book.cover)
+        book.cover = None
+
+    db.commit()
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.post("/admin/book/{book_id}/delete")
+def delete_book(book_id: int, request: Request, db: Session = Depends(get_db)):
+    """删除一本书：连带它的所有章节和封面文件一起清掉"""
+    book = db.get(Book, book_id)
+    if book is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        )
+
+    # 顺序很重要：先删章节，再删书。
+    # 反过来的话会留下一堆 book_id 指向已删除书籍的"孤儿章节"。
+    # （SQLite 默认不强制外键约束，所以这事数据库不会替我们拦，必须自己写对）
+    db.query(Chapter).filter(Chapter.book_id == book_id).delete()
+
+    cover = book.cover
+    db.delete(book)
+    db.commit()
+
+    # 数据库删完再删文件：万一文件删除失败，也不影响数据一致性
+    delete_cover_file(cover)
+
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+@app.get("/admin/chapter/{chapter_id}/edit")
+def admin_chapter_edit_form(
+    request: Request, chapter_id: int, db: Session = Depends(get_db)
+):
+    """显示"编辑章节"的表单"""
+    chapter = db.get(Chapter, chapter_id)
+    if chapter is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        )
+    return templates.TemplateResponse(
+        request,
+        "admin_chapter_edit.html",
+        {"chapter": chapter, "book": chapter.book},
+    )
+
+
+@app.post("/admin/chapter/{chapter_id}/edit")
+def update_chapter(
+    chapter_id: int,
+    request: Request,
+    title: str = Form(..., min_length=1, max_length=100),
+    content: str = Form(..., min_length=1),
+    db: Session = Depends(get_db),
+):
+    """处理"编辑章节"表单提交（只改标题和正文，不改章节序号）"""
+    chapter = db.get(Chapter, chapter_id)
+    if chapter is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        )
+
+    chapter.title = title.strip()
+    chapter.content = content
+    db.commit()
+
+    # 回到这本书的目录，用户能立刻看到标题变了
+    return RedirectResponse(url=f"/book/{chapter.book_id}", status_code=303)
+
+
+@app.post("/admin/chapter/{chapter_id}/delete")
+def delete_chapter(chapter_id: int, request: Request, db: Session = Depends(get_db)):
+    """删除一个章节（只删这一章，不影响别的章节和书）"""
+    chapter = db.get(Chapter, chapter_id)
+    if chapter is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        )
+
+    book_id = chapter.book_id   # 先记下来，删完对象就取不到了
+    db.delete(chapter)
+    db.commit()
+
+    return RedirectResponse(url=f"/book/{book_id}", status_code=303)
+
+
+@app.get("/admin/book/{book_id}/chapters")
+def admin_chapter_list(request: Request, book_id: int, db: Session = Depends(get_db)):
+    """
+    章节管理页：列出某本书的所有章节，每行可以"编辑"或"删除"。
+
+    为什么单独做一个页面，而不是把按钮直接放到前台详情页？
+      前台详情页是给读者看的，不该出现"删除章节"这种入口。
+      后台和前台视图分开，是这类项目最基本的一条线。
+    """
+    book = db.get(Book, book_id)
+    if book is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        )
+
+    chapters = (
+        db.query(Chapter)
+        .filter(Chapter.book_id == book_id)
+        .order_by(Chapter.sort)
+        .all()
+    )
+    return templates.TemplateResponse(
+        request, "admin_chapters.html", {"book": book, "chapters": chapters}
+    )
 
 
 @app.get("/admin/book/{book_id}/chapter")
@@ -452,9 +699,7 @@ def create_chapter(
     # 先确认书存在，否则会插入一条"孤儿章节"（指向不存在的书）
     book = db.get(Book, book_id)
     if book is None:
-        # 这里没有 request 参数，无法渲染模板，直接用异常让 FastAPI 返回标准 404
-        from fastapi import HTTPException
-
+        # HTTPException 已经在文件顶部导入，直接抛给 FastAPI，它会返回标准 404 响应
         raise HTTPException(status_code=404, detail="书籍不存在")
 
     # 新章节排在最后：先查这本书当前最大的 sort，再 +1

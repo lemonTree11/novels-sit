@@ -20,6 +20,12 @@ htmlcov/
 novel.db
 *.db-journal
 
+# 用户上传的封面图：属于运行期数据，不该进仓库
+# 目录需要保留，否则程序启动时 StaticFiles 挂载 /static 仍然正常，
+# 但 upload 目录要靠 main.py 里的 mkdir 自动建，这里留个占位说明即可
+static/covers/*
+!static/covers/.gitkeep
+
 # 系统与编辑器临时文件
 .DS_Store
 Thumbs.db

@@ -32,11 +32,16 @@ def test_admin_home_returns_200(client):
 
 
 def test_admin_home_lists_existing_books(client):
-    """后台首页要列出已有的书，并给出"添加章节"的入口"""
+    """后台首页要列出已有的书，并给出"章节管理"和"编辑"的入口"""
     resp = client.get("/admin")
 
     assert "测试书籍" in resp.text
-    assert 'href="/admin/book/1/chapter"' in resp.text
+    # 加了编辑/删除功能后，列表里的入口从"添加章节"改成了"章节管理"，
+    # 这条断言也跟着改 —— 界面改了，对应的测试必须同步更新，
+    # 否则测试就变成"守着旧行为不放"的绊脚石。
+    assert 'href="/admin/book/1/chapters"' in resp.text
+    assert 'href="/admin/book/1/edit"' in resp.text
+    assert 'action="/admin/book/1/delete"' in resp.text
 
 
 # ===========================================================================

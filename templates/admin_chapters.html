@@ -1,0 +1,56 @@
+{# =====================================================================
+   admin_chapters.html —— 某本书的章节管理页
+
+   后端传入的变量（来自 main.py 的 admin_chapter_list 函数）：
+     book     —— 所属的书
+     chapters —— 这本书的章节列表，按 sort 升序
+
+   这一页只做一件事：给每一章提供"编辑 / 删除"入口。
+   读者看到的目录在 book_detail.html，那里不会出现这些后台按钮。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}章节管理 - {{ book.title }}{% endblock %}
+
+{% block content %}
+<h2>《{{ book.title }}》章节管理</h2>
+
+<p>
+    <a href="/admin/book/{{ book.id }}/chapter">+ 新增章节</a> ｜
+    <a href="/book/{{ book.id }}">查看前台目录</a> ｜
+    <a href="/admin">← 返回后台</a>
+</p>
+
+{% if not chapters %}
+    <p>这本书还没有章节。</p>
+{% else %}
+    <table class="admin-table">
+        <thead>
+            <tr>
+                <th>序号</th>
+                <th>章节名</th>
+                <th>字数</th>
+                <th>操作</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for c in chapters %}
+            <tr>
+                <td>{{ c.sort }}</td>
+                <td><a href="/read/{{ c.id }}">{{ c.title }}</a></td>
+                {# c.content|length 取正文字符数，用来快速判断这章是不是只有一句话 #}
+                <td>{{ c.content|length }}</td>
+                <td class="actions">
+                    <a href="/admin/chapter/{{ c.id }}/edit">编辑</a>
+                    <form method="post" action="/admin/chapter/{{ c.id }}/delete"
+                          class="inline-form"
+                          onsubmit="return confirm('确定删除这一章吗？无法恢复。')">
+                        <button type="submit" class="link-button danger">删除</button>
+                    </form>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+{% endif %}
+{% endblock %}

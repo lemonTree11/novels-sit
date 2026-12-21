@@ -1,0 +1,28 @@
+{# =====================================================================
+   _cover.html —— 封面图组件（Jinja2 宏）
+
+   为什么单独抽一个文件？
+     封面在 4 个页面都要显示（首页 / 详情 / 书架 / 后台），
+     如果每处都抄一遍 if-else，将来改样式要改 4 遍，很容易漏。
+     抽成"宏"（macro）后，就是 {% from "_cover.html" import cover_img %}
+     然后在需要的地方写 {{ cover_img(book) }}。
+
+   参数：
+     book —— Book 对象，要用到它的 cover 和 title
+     size —— 尺寸，"sm" 后台小图 / "md" 列表页 / "lg" 详情页
+
+   有封面就显示图片；没有就显示"书名首字"的色块占位。
+   占位块是个很实用的设计：不用为每本书准备图，
+   页面也不会因为缺图变得七零八落。
+   ===================================================================== #}
+{% macro cover_img(book, size="md") -%}
+    {%- if book.cover -%}
+        <img class="cover cover-{{ size }}"
+             src="{{ book.cover }}"
+             alt="{{ book.title }}的封面"
+             loading="lazy">
+    {%- else -%}
+        {# book.title[:1] 取书名第一个字，例如《测试书籍》→「测」 #}
+        <div class="cover cover-{{ size }} cover-placeholder" title="{{ book.title }}">{{ book.title[:1] }}</div>
+    {%- endif -%}
+{%- endmacro %}

@@ -279,6 +279,9 @@ html[data-reader-theme="dark"] .toolbar-sep {
 
 /* ---------- 我的书架 ---------- */
 .shelf-item {
+    display: flex;                 /* 书架条目也是"封面 + 信息"横向布局 */
+    gap: 14px;
+    align-items: flex-start;
     padding-bottom: 12px;
     margin-bottom: 12px;
     border-bottom: 1px solid #eee;
@@ -322,7 +325,126 @@ button.link-button {
 
 /* ---------- 书籍列表项 ---------- */
 .book-item {
+    display: flex;                 /* 封面在左、文字在右，并排显示 */
+    gap: 14px;                     /* 封面和文字之间留 14px */
+    align-items: flex-start;
     border-bottom: 1px solid #eee;  /* 每本书之间用浅色分隔线区隔 */
     padding-bottom: 12px;
     margin-bottom: 12px;
 }
+
+/* 文字区域占满剩余宽度，并允许它在窄屏下收缩（min-width:0 是 flex 布局的老坑：
+   不加的话长英文单词/长 URL 会把整个容器撑破，挤掉旁边的封面） */
+.book-meta,
+.shelf-meta,
+.book-head-info {
+    flex: 1;
+    min-width: 0;
+}
+
+/* 列表里的书名不需要那么大，避免占掉太多首屏空间 */
+.book-item h3 {
+    margin: 0 0 6px;
+    font-size: 1.15rem;
+}
+
+.book-item p {
+    margin: 4px 0;
+    font-size: 15px;
+}
+
+/* ---------- 封面图 ---------- */
+/* 三种尺寸统一用 aspect-ratio 锁定 3:4 比例，
+   这样即使原图是横图也不会把列表撑得高低不齐 */
+.cover {
+    display: block;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;             /* 图片按比例填满框，超出部分裁掉，不变形 */
+    border-radius: 6px;
+    background: #eee;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+    flex-shrink: 0;                /* 别让 flex 把封面压扁 */
+}
+
+.cover-md { width: 84px; }
+.cover-sm { width: 40px; border-radius: 4px; }
+.cover-lg { width: 140px; }
+
+/* 没有封面时显示的占位色块：用渐变代替灰色，视觉上不至于太寡淡 */
+.cover-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 32px;
+    font-weight: 700;
+    color: #ffffff;
+    background: linear-gradient(135deg, #6b8cff, #2563eb);
+    user-select: none;             /* 这个字是装饰，别让用户能选中它 */
+}
+
+.cover-sm.cover-placeholder { font-size: 18px; }
+.cover-lg.cover-placeholder { font-size: 52px; }
+
+/* 封面链接不要出现下划线，也不要吃掉 hover 效果 */
+.book-cover-link {
+    text-decoration: none;
+    flex-shrink: 0;
+}
+
+/* ---------- 详情页头部：封面 + 信息 ---------- */
+.book-head {
+    display: flex;
+    gap: 20px;
+    align-items: flex-start;
+    margin-bottom: 1.5rem;
+}
+
+.book-head h2 {
+    margin-top: 0;                 /* 去掉标题默认上边距，和封面顶部对齐 */
+}
+
+/* ---------- 编辑页里的"当前封面"预览 ---------- */
+.cover-field {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 6px;
+}
+
+.cover-field .hint {
+    font-size: 14px;
+}
+
+/* 复选框不需要"独占一行还铺满宽度"那一套输入框样式 */
+.checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.checkbox-label input[type="checkbox"] {
+    width: auto;                   /* 覆盖 .form input 的 width:100% */
+    margin: 0;
+}
+
+/* 文件选择框：只改内边距，别把 input 撑成整行高 */
+.form input[type="file"] {
+    padding: 6px;
+    background: #fafafa;
+}
+
+/* ---------- 后台表格里的操作列 ---------- */
+.admin-table td.actions {
+    white-space: nowrap;            /* 操作按钮不换行，避免"删除"被挤到下一行 */
+}
+
+.admin-table td.actions a,
+.admin-table td.actions form {
+    margin-right: 10px;
+}
+
+/* 危险操作（删除）用红色，和普通链接区分开，减少误点 */
+button.link-button.danger {
+    color: #d92d20;
+}
+

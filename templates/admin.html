@@ -5,10 +5,11 @@
      books —— 全部 Book 对象列表，按 id 升序
 
    页面包含两块：
-     1. 新增书籍的表单（POST 到 /admin/book）
-     2. 已有书籍列表，每本书可以"查看"或"添加章节"
+     1. 新增书籍的表单（POST 到 /admin/book，可附带封面上传）
+     2. 已有书籍列表，每本书可以"查看 / 编辑 / 章节 / 删除"
    ===================================================================== #}
 {% extends "base.html" %}
+{% from "_cover.html" import cover_img %}
 
 {# 只写本页的名字，base.html 会自动在后面补上 "- mini读书" #}
 {% block title %}后台管理{% endblock %}
@@ -20,19 +21,28 @@
 {#
   method="post" 表示用 POST 提交（区别于打开页面的 GET）
   action="/admin/book" 表示提交给哪个路由处理
+  ⚠️ enctype="multipart/form-data" 是上传文件必须加的！
+     默认表单编码方式传不了二进制文件，只会传个文件名过去，后端收到的是空内容。
   表单里每个输入框的 name 属性很关键：
      name="title" 会变成后端 create_book(title=...) 参数的名字，
      对不上就取不到值，会直接 422
 #}
-<form method="post" action="/admin/book" class="form">
+<form method="post" action="/admin/book" class="form" enctype="multipart/form-data">
     <label>书名（必填）
-        <input type="text" name="title" required maxlength="100" placeholder="例如：测试书籍">
+        {# 占位提示别拿"测试书籍"这类词举例：测试代码里经常用它做数据，
+           会导致"断言页面上不该出现测试书籍"的用例被占位符误伤 #}
+        <input type="text" name="title" required maxlength="100" placeholder="例如：三体">
     </label>
     <label>作者
         <input type="text" name="author" maxlength="100" placeholder="可以不填">
     </label>
     <label>简介
         <textarea name="intro" rows="3" maxlength="1000" placeholder="可以不填"></textarea>
+    </label>
+    <label>封面图（选填，支持 jpg / png / webp / gif，不超过 2MB）
+        {# accept 只是"选择文件时默认筛出图片"，它拦不住手动改成"所有文件"，
+           真正可靠的格式校验必须放在后端（见 main.py 的 save_cover） #}
+        <input type="file" name="cover" accept="image/*">
     </label>
     <button type="submit">添加书籍</button>
 </form>
@@ -47,6 +57,7 @@
         <thead>
             <tr>
                 <th>ID</th>
+                <th>封面</th>
                 <th>书名</th>
                 <th>作者</th>
                 <th>章节数</th>
@@ -57,13 +68,28 @@
         {% for b in books %}
             <tr>
                 <td>{{ b.id }}</td>
+                <td>{{ cover_img(b, "sm") }}</td>
                 <td>{{ b.title }}</td>
                 <td>{{ b.author or "—" }}</td>
                 {# b.chapters 是 relationship 提供的关联列表，直接取长度就是章节数 #}
                 <td>{{ b.chapters|length }}</td>
-                <td>
+                <td class="actions">
                     <a href="/book/{{ b.id }}">查看</a>
-                    <a href="/admin/book/{{ b.id }}/chapter">添加章节</a>
+                    <a href="/admin/book/{{ b.id }}/edit">编辑</a>
+                    <a href="/admin/book/{{ b.id }}/chapters">章节</a>
+                    {#
+                      删除必须用 POST 表单，不能用 <a> 链接：
+                        1. 它会删数据，GET 应该只读
+                        2. 浏览器预加载、爬虫抓链接都可能误触发一个 GET 删除
+                      onsubmit 里的 confirm 是最后一道防手滑的门。
+                      注意提示语里不要拼书名：书名带英文单引号时，
+                      Jinja 转义成 &#39; 后放进 JS 单引号字符串里会把语法搞断。
+                    #}
+                    <form method="post" action="/admin/book/{{ b.id }}/delete"
+                          class="inline-form"
+                          onsubmit="return confirm('确定删除这本书吗？它的所有章节会一起删除，无法恢复。')">
+                        <button type="submit" class="link-button danger">删除</button>
+                    </form>
                 </td>
             </tr>
         {% endfor %}

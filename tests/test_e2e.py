@@ -308,3 +308,65 @@ def test_search_flow(page, live_server):
 
     expect(page.get_by_text("共找到 1 本")).to_be_visible()
     expect(page.get_by_role("link", name="端到端测试书")).to_be_visible()
+
+
+# ===========================================================================
+# 五、后台：编辑 / 删除（涉及文件上传和 confirm 弹窗）
+# ===========================================================================
+def test_admin_edit_book_title(page, live_server):
+    """
+    后台编辑书名 → 前台首页显示新名字。
+
+    这条用例真正验证的是"表单能提交成功"：
+    admin 表单现在带 enctype="multipart/form-data"（因为有文件上传），
+    一旦有人把它改回默认编码，纯文字字段也会一起提交失败，
+    接口用例（TestClient）不一定能暴露这种编码问题，真浏览器可以。
+    """
+    page.goto(f"{live_server}/admin/book/1/edit")
+
+    # 输入框要预填当前值，这也是"编辑"和"新增"的关键区别
+    title_input = page.get_by_label("书名（必填）")
+    expect(title_input).to_have_value("端到端测试书")
+
+    title_input.fill("我在浏览器里改的书名")
+    page.get_by_role("button", name="保存修改").click()
+
+    # 303 之后回到后台列表
+    expect(page).to_have_url(re.compile(r"/admin$"))
+    expect(page.get_by_text("我在浏览器里改的书名")).to_be_visible()
+
+    page.goto(live_server)
+    expect(page.get_by_role("link", name="我在浏览器里改的书名")).to_be_visible()
+
+
+def test_admin_delete_book_needs_dialog_accept(page, live_server):
+    """
+    后台新建一本书 → 再删掉它。
+
+    这里有两个必须知道的点：
+
+    1. Playwright 对 alert/confirm 默认是"自动取消"（dismiss）。
+       不注册 dialog 处理器的话，confirm 返回 false，onsubmit 返回 false，
+       表单根本不会提交，用例会卡在"书还在"上。必须先 accept。
+
+    2. 为什么自己建一本书再删，而不是直接删那条固定数据？
+       因为 E2E 用例共用同一个服务和一个数据库，
+       上一条用例把书名改掉了，这条如果按旧书名去找就会找不到。
+       每条用例自己造数据、自己清理，才能互不影响 —— 这是测试隔离的基本原则。
+    """
+    page.goto(f"{live_server}/admin")
+
+    # 先造一本专门用来删的书
+    page.get_by_label("书名（必填）").fill("待删除的书")
+    page.get_by_role("button", name="添加书籍").click()
+    expect(page.get_by_text("待删除的书")).to_be_visible()
+
+    # 注册处理器：弹窗一出就点"确定"
+    page.on("dialog", lambda dialog: dialog.accept())
+
+    # 用行定位缩小范围，避免点到别的书
+    row = page.get_by_role("row").filter(has_text="待删除的书")
+    row.get_by_role("button", name="删除").click()
+
+    # 删除后列表里不该再有这本书
+    expect(page.get_by_text("待删除的书")).to_have_count(0)

@@ -74,8 +74,11 @@ def test_add_same_book_twice_is_idempotent(client):
     resp = client.get("/shelf")
 
     assert "（1 本）" in resp.text
-    # 书架上这本书的标题只应该出现一次
-    assert resp.text.count("测试书籍") == 1
+    # 书架上这本书只应该有一个条目。
+    # 这里数"条目数"而不是数"测试书籍"出现几次：
+    # 书名除了标题还会出现在封面的 title 属性里，数文本次数会误判。
+    # 断言要盯着"业务意图"（一个条目），不要盯着"某个字符串出现几次"。
+    assert resp.text.count('class="shelf-item"') == 1
 
 
 def test_add_missing_book_404(client):

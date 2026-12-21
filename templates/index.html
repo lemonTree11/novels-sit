@@ -12,6 +12,7 @@
    搜索表单用 GET 提交到本页，输入框名字必须叫 q，才能被后端接住。
    ===================================================================== #}
 {% extends "base.html" %}
+{% from "_cover.html" import cover_img %}
 
 {# 覆盖母版的标题 #}
 {% block title %}首页{% endblock %}
@@ -45,11 +46,17 @@
 {# 如果 books 是空列表，这个 for 循环一次都不会执行 #}
 {% for b in books %}
     <div class="book-item">
-        {# b.id、b.title 这些属性来自 models.py 里 Book 类的字段定义 #}
-        {# 链接指向详情页路由 /book/{book_id}，对应 main.py 里的 book_detail #}
-        <h3><a href="/book/{{ b.id }}">{{ b.title }}</a></h3>
-        <p>作者：{{ b.author }}</p>
-        <p>{{ b.intro }}</p>
+        {# 左边封面（有图显示图，没图显示书名首字色块），右边文字信息 #}
+        <a href="/book/{{ b.id }}" class="book-cover-link" tabindex="-1">
+            {{ cover_img(b) }}
+        </a>
+        <div class="book-meta">
+            {# b.id、b.title 这些属性来自 models.py 里 Book 类的字段定义 #}
+            {# 链接指向详情页路由 /book/{book_id}，对应 main.py 里的 book_detail #}
+            <h3><a href="/book/{{ b.id }}">{{ b.title }}</a></h3>
+            <p>作者：{{ b.author }}</p>
+            <p>{{ b.intro }}</p>
+        </div>
     </div>
 {% endfor %}
 

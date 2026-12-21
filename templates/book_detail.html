@@ -10,32 +10,38 @@
           所以 main.py 里已经先判断过"书不存在就返回 404 页面"。
    ===================================================================== #}
 {% extends "base.html" %}
+{% from "_cover.html" import cover_img %}
 
 {# 标签页标题显示书名 #}
 {% block title %}{{ book.title }}{% endblock %}
 
 {% block content %}
-{# 书名、作者、简介 #}
-<h2>{{ book.title }}</h2>
-<p>作者：{{ book.author }}</p>
-<p>{{ book.intro }}</p>
+{# 书籍头部：左边封面，右边书名/作者/简介/书架按钮 #}
+<div class="book-head">
+    {{ cover_img(book, "lg") }}
+    <div class="book-head-info">
+        <h2>{{ book.title }}</h2>
+        <p>作者：{{ book.author }}</p>
+        <p>{{ book.intro }}</p>
 
-{#
-  加入书架：
-    用表单 POST 而不是 <a> 链接，因为"加入书架"会改变状态（Cookie），
-    GET 请求应该是只读的。这也是 REST 的基本约定：
-      查用 GET，改（增/删/更新）用 POST。
-    已在书架时不再给添加按钮，避免重复点击。
-#}
-{% if in_shelf %}
-    <p class="shelf-status">✅ 已在书架 —— <a href="/shelf">去我的书架</a></p>
-{% else %}
-    <form method="post" action="/shelf/{{ book.id }}" class="inline-form">
-        <button type="submit">+ 加入书架</button>
-    </form>
-{% endif %}
+        {#
+          加入书架：
+            用表单 POST 而不是 <a> 链接，因为"加入书架"会改变状态（Cookie），
+            GET 请求应该是只读的。这也是 REST 的基本约定：
+              查用 GET，改（增/删/更新）用 POST。
+            已在书架时不再给添加按钮，避免重复点击。
+        #}
+        {% if in_shelf %}
+            <p class="shelf-status">✅ 已在书架 —— <a href="/shelf">去我的书架</a></p>
+        {% else %}
+            <form method="post" action="/shelf/{{ book.id }}" class="inline-form">
+                <button type="submit">+ 加入书架</button>
+            </form>
+        {% endif %}
+    </div>
+</div>
 
-{# 章节列表（目录） #}
+{# 章节列表（目录）。注意它已经回到 book-head 外面了，占满整行宽度 #}
 <h3>目录</h3>
 {% for c in chapters %}
     {# 每个章节一个链接，指向阅读页 /read/{chapter_id} #}

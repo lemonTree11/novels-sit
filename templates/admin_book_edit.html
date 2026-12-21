@@ -1,0 +1,64 @@
+{# =====================================================================
+   admin_book_edit.html —— 编辑书籍的表单页
+
+   后端传入的变量（来自 main.py 的 admin_book_edit_form 函数）：
+     book —— 要编辑的那本书
+
+   和"新增"页面最大的区别：输入框里要预填当前值（value="{{ book.title }}"），
+   否则用户一进来看到全是空框，改一个字段还得把其他字段重新输一遍。
+   ===================================================================== #}
+{% extends "base.html" %}
+{% from "_cover.html" import cover_img %}
+
+{% block title %}编辑《{{ book.title }}》{% endblock %}
+
+{% block content %}
+<h2>编辑《{{ book.title }}》</h2>
+
+<form method="post" action="/admin/book/{{ book.id }}/edit" class="form"
+      enctype="multipart/form-data">
+    <label>书名（必填）
+        <input type="text" name="title" required maxlength="100" value="{{ book.title }}">
+    </label>
+    <label>作者
+        <input type="text" name="author" maxlength="100" value="{{ book.author or '' }}">
+    </label>
+    <label>简介
+        <textarea name="intro" rows="3" maxlength="1000">{{ book.intro or '' }}</textarea>
+    </label>
+
+    <label>当前封面
+        <span class="cover-field">
+            {{ cover_img(book, "md") }}
+            {% if book.cover %}
+                <span class="hint">已有封面，上传新图会替换它</span>
+            {% else %}
+                <span class="hint">还没有封面，下面可以上传一张</span>
+            {% endif %}
+        </span>
+    </label>
+
+    <label>更换封面（选填，留空则保持原样）
+        <input type="file" name="cover" accept="image/*">
+    </label>
+
+    {% if book.cover %}
+        {#
+          复选框的坑：勾上时浏览器提交 remove_cover=on，
+          不勾时这个字段**根本不出现**在请求里，
+          所以后端必须写 remove_cover: str = Form("")，否则会报缺少参数。
+        #}
+        <label class="checkbox-label">
+            <input type="checkbox" name="remove_cover" value="on"> 删除当前封面
+        </label>
+    {% endif %}
+
+    <button type="submit">保存修改</button>
+</form>
+
+<p>
+    <a href="/admin/book/{{ book.id }}/chapters">管理章节</a> ｜
+    <a href="/book/{{ book.id }}">查看前台效果</a> ｜
+    <a href="/admin">← 返回后台</a>
+</p>
+{% endblock %}
