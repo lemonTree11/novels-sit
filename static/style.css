@@ -41,6 +41,69 @@ body {
     color: #222;               /* 接近黑色，不用默认蓝色，更像品牌字 */
 }
 
+/* ---------- 首页搜索框 ---------- */
+.search-form {
+    display: flex;         /* 让输入框、按钮、清除链接排成一行 */
+    gap: 8px;              /* 元素之间留 8px 间隙 */
+    align-items: center;
+    margin: 1rem 0;
+}
+
+.search-form input[type="search"] {
+    flex: 1;               /* 输入框占满剩余空间，按钮保持自身宽度 */
+    padding: 8px 10px;
+    font-size: 16px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    box-sizing: border-box;
+}
+
+.search-form button {
+    padding: 8px 18px;
+    font-size: 16px;
+    color: #fff;
+    background: #2563eb;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;   /* 按钮文字不要换行 */
+}
+
+.search-form button:hover {
+    background: #1d4ed8;
+}
+
+.clear-link {
+    font-size: 15px;
+    color: #666;
+}
+
+/* 搜索结果的提示文案 */
+.hint {
+    color: #666;
+    font-size: 15px;
+}
+
+/* ---------- 分页导航 ---------- */
+.pagination {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin-top: 2rem;
+    font-size: 16px;
+}
+
+.pagination .page-info {
+    color: #666;
+    font-size: 15px;
+}
+
+/* 不可点击的"上一页/下一页"：变灰并禁用手型光标，暗示到这里就没了 */
+.pagination .disabled {
+    color: #bbb;
+    cursor: not-allowed;
+}
+
 /* ---------- 后台表单 ---------- */
 .form {
     margin: 1rem 0 2rem;

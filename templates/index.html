@@ -1,10 +1,15 @@
 {# =====================================================================
-   index.html —— 首页：展示全部书籍列表
+   index.html —— 首页：书籍列表（支持搜索 + 分页）
 
    后端传入的变量（来自 main.py 的 index 函数）：
-     books —— Book 对象列表，例如 [<Book 测试书籍>]
+     books       —— 当前页的 Book 对象列表（最多 PAGE_SIZE 条）
+     keyword     —— 用户输入的搜索关键字（未搜索时是空字符串）
+     current     —— 当前页码
+     total_pages —— 总页数
+     total       —— 命中的总条数
 
-   页面结构：每本书显示 书名（可点击进详情）、作者、简介
+   注意：这个页面同时承担"展示"和"搜索表单"两个职责，
+   搜索表单用 GET 提交到本页，输入框名字必须叫 q，才能被后端接住。
    ===================================================================== #}
 {% extends "base.html" %}
 
@@ -12,10 +17,32 @@
 {% block title %}首页{% endblock %}
 
 {% block content %}
+
+{#
+  搜索表单：
+    method="get"  —— 搜索是"读取"操作，用 GET；
+                     GET 的好处是关键字会出现在 URL 里（/?q=java），可以收藏、分享
+    action="/"    —— 提交给首页自己处理
+    name="q"      —— 输入框的 name 必须和后端参数名一致，否则后端取不到
+    value="{{ keyword }}" —— 回填关键字，用户搜完还能看到自己搜了什么
+#}
+<form method="get" action="/" class="search-form">
+    <input type="search" name="q" value="{{ keyword }}" maxlength="50" placeholder="搜书名或作者">
+    <button type="submit">搜索</button>
+    {% if keyword %}
+        <a href="/" class="clear-link">清除</a>
+    {% endif %}
+</form>
+
+{# 搜索结果提示：有关键字时才显示 #}
+{% if keyword %}
+    <p class="hint">搜索「{{ keyword }}」，共找到 {{ total }} 本</p>
+{% endif %}
+
 <h2>书籍列表</h2>
 
 {# 遍历书籍列表：b 是每一轮的 Book 对象 #}
-{# 如果 books 是空列表，这个 for 循环一次都不会执行，页面上什么都不显示 #}
+{# 如果 books 是空列表，这个 for 循环一次都不会执行 #}
 {% for b in books %}
     <div class="book-item">
         {# b.id、b.title 这些属性来自 models.py 里 Book 类的字段定义 #}
@@ -26,8 +53,38 @@
     </div>
 {% endfor %}
 
-{# 列表为空时给个友好提示（可选写法，用 if 判断即可开启） #}
+{# 空状态：区分"库里没书"和"搜不到"两种情况，提示语不一样 #}
 {% if not books %}
-    <p>还没有书籍，先运行 init_data.py 插入测试数据吧。</p>
+    {% if keyword %}
+        <p>没有找到和「{{ keyword }}」相关的书籍，换个关键字试试。</p>
+    {% else %}
+        <p>还没有书籍，先运行 init_data.py 插入测试数据吧。</p>
+    {% endif %}
 {% endif %}
+
+{# ---------------------------- 分页导航 ---------------------------- #}
+{# 只有一页的时候没必要显示分页条 #}
+{% if total_pages > 1 %}
+<div class="pagination">
+    {% if current > 1 %}
+        {#
+          翻页链接必须把搜索关键字一起带上，否则一点"下一页"搜索条件就丢了。
+          |urlencode 过滤器负责把中文、空格等特殊字符转成 URL 安全形式，
+          例如 "java 入门" 会变成 "java%20%E5%85%A5%E9%97%A8"
+        #}
+        <a href="/?q={{ keyword|urlencode }}&page={{ current - 1 }}">上一页</a>
+    {% else %}
+        <span class="disabled">上一页</span>
+    {% endif %}
+
+    <span class="page-info">第 {{ current }} / {{ total_pages }} 页，共 {{ total }} 本</span>
+
+    {% if current < total_pages %}
+        <a href="/?q={{ keyword|urlencode }}&page={{ current + 1 }}">下一页</a>
+    {% else %}
+        <span class="disabled">下一页</span>
+    {% endif %}
+</div>
+{% endif %}
+
 {% endblock %}

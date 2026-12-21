@@ -12,13 +12,14 @@ main.py —— mini读书站的程序入口
 然后浏览器访问 http://127.0.0.1:8000/
 """
 
+import math
 from pathlib import Path
 
-from fastapi import FastAPI, Request, Depends, Form
+from fastapi import FastAPI, Request, Depends, Form, Query
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 # 从 models.py 导入：get_db 是数据库会话依赖，Book / Chapter 是两张表的模型类
@@ -37,6 +38,9 @@ from models import get_db, Book, Chapter
 # 一旦你在别的文件夹下执行 python D:\...\novels-site\main.py，就会找不到模板。
 # 用绝对路径可以彻底避免这个问题。
 BASE_DIR = Path(__file__).resolve().parent
+
+# 首页每页显示多少本书。抽成常量，方便以后调整（也方便测试里对齐预期）
+PAGE_SIZE = 5
 
 
 # ---------------------------------------------------------------------------
@@ -58,21 +62,66 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 
 # ---------------------------------------------------------------------------
-# 路由 1：首页 —— 展示全部书籍
+# 路由 1：首页 —— 书籍列表（支持搜索 + 分页）
 # ---------------------------------------------------------------------------
 # @app.get("/") 是装饰器，含义：当浏览器用 GET 方法访问 "/" 这个路径时，
 # 就调用下面的 index 函数来处理。
 #
 # 函数参数说明：
 #   request: Request   —— FastAPI 自动传入当前请求对象，模板渲染时必须要用到
+#   q: str             —— 搜索关键字，来自 URL 查询参数，例如 /?q=java
+#   page: int          —— 页码，例如 /?page=2
 #   db: Session = Depends(get_db)
 #       Depends 是"依赖注入"：不用自己创建数据库连接，
 #       框架会自动调用 get_db() 拿到一个数据库会话传进来，
 #       并且在请求处理结束后自动执行 get_db() 里的 finally 部分关闭会话。
+#
+# 关于 Query(...)：
+#   它是"查询参数"的声明方式，可以顺带做校验：
+#     Query("", max_length=50)  给默认值空字符串，并限制最长 50 字
+#     Query(1, ge=1)            默认第 1 页，且必须 >= 1（页面写 page=0 会返回 422）
 @app.get("/")
-def index(request: Request, db: Session = Depends(get_db)):
-    # 查询 books 表里所有记录，相当于 SQL：SELECT * FROM books;
-    books = db.query(Book).all()
+def index(
+    request: Request,
+    q: str = Query("", max_length=50),
+    page: int = Query(1, ge=1),
+    db: Session = Depends(get_db),
+):
+    # 去掉首尾空格，避免用户只输入空格也触发搜索
+    keyword = q.strip()
+
+    # 先构造一个"基础查询"，后面按需往上加条件
+    query = db.query(Book)
+
+    if keyword:
+        # 模糊匹配：书名或作者里包含关键字都算命中
+        #   ilike 是"忽略大小写的 like"，对英文关键字更友好（java 能搜到 Java）
+        #   % 是通配符，%java% 表示"任意位置包含 java"
+        #   or_ 表示"两个条件满足任意一个即可"
+        like = f"%{keyword}%"
+        query = query.filter(or_(Book.title.ilike(like), Book.author.ilike(like)))
+
+    # 总条数（用于算总页数）。注意要在分页之前统计，否则只是当前页的条数
+    total = query.count()
+
+    # 总页数：向上取整。例如 12 条、每页 5 条 → 3 页
+    # max(1, ...) 是为了"一条数据都没有"时也显示 1 页，避免出现"第 1/0 页"
+    total_pages = max(1, math.ceil(total / PAGE_SIZE))
+
+    # 页码容错：用户可能手动改 URL 成 ?page=999
+    # 超过总页数就按最后一页显示，而不是给一片空白
+    current = min(page, total_pages)
+
+    # 真正的分页查询：
+    #   offset：跳过前面多少条 —— (当前页 - 1) * 每页条数
+    #   limit ：本次最多取多少条
+    # 等价 SQL：SELECT * FROM books ORDER BY id LIMIT 5 OFFSET 5;
+    books = (
+        query.order_by(Book.id)
+        .offset((current - 1) * PAGE_SIZE)
+        .limit(PAGE_SIZE)
+        .all()
+    )
 
     # 渲染模板并返回 HTML 页面
     # ⚠️ 重要：新版 starlette（1.x）的写法是把 request 放在第一个参数，
@@ -81,7 +130,17 @@ def index(request: Request, db: Session = Depends(get_db)):
     #
     # 第三个参数是"上下文"，也就是模板里能直接使用的变量名：
     #   index.html 里写 {% for b in books %}，这里的 books 就是它
-    return templates.TemplateResponse(request, "index.html", {"books": books})
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "books": books,
+            "keyword": keyword,        # 回填搜索框，让用户看到自己搜了什么
+            "current": current,        # 当前页码
+            "total_pages": total_pages,
+            "total": total,            # 命中总条数
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
