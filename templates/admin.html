@@ -1,0 +1,75 @@
+{# =====================================================================
+   admin.html —— 后台管理首页
+
+   后端传入的变量（来自 main.py 的 admin_home 函数）：
+     books —— 全部 Book 对象列表，按 id 升序
+
+   页面包含两块：
+     1. 新增书籍的表单（POST 到 /admin/book）
+     2. 已有书籍列表，每本书可以"查看"或"添加章节"
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{# 只写本页的名字，base.html 会自动在后面补上 "- mini读书" #}
+{% block title %}后台管理{% endblock %}
+
+{% block content %}
+<h2>后台管理</h2>
+
+<h3>新增书籍</h3>
+{#
+  method="post" 表示用 POST 提交（区别于打开页面的 GET）
+  action="/admin/book" 表示提交给哪个路由处理
+  表单里每个输入框的 name 属性很关键：
+     name="title" 会变成后端 create_book(title=...) 参数的名字，
+     对不上就取不到值，会直接 422
+#}
+<form method="post" action="/admin/book" class="form">
+    <label>书名（必填）
+        <input type="text" name="title" required maxlength="100" placeholder="例如：测试书籍">
+    </label>
+    <label>作者
+        <input type="text" name="author" maxlength="100" placeholder="可以不填">
+    </label>
+    <label>简介
+        <textarea name="intro" rows="3" maxlength="1000" placeholder="可以不填"></textarea>
+    </label>
+    <button type="submit">添加书籍</button>
+</form>
+
+<h3>已有书籍（{{ books|length }} 本）</h3>
+
+{# books 为空时给个提示 #}
+{% if not books %}
+    <p>还没有书籍，用上面的表单添加一本吧。</p>
+{% else %}
+    <table class="admin-table">
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>书名</th>
+                <th>作者</th>
+                <th>章节数</th>
+                <th>操作</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for b in books %}
+            <tr>
+                <td>{{ b.id }}</td>
+                <td>{{ b.title }}</td>
+                <td>{{ b.author or "—" }}</td>
+                {# b.chapters 是 relationship 提供的关联列表，直接取长度就是章节数 #}
+                <td>{{ b.chapters|length }}</td>
+                <td>
+                    <a href="/book/{{ b.id }}">查看</a>
+                    <a href="/admin/book/{{ b.id }}/chapter">添加章节</a>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+{% endif %}
+
+<p><a href="/">← 返回前台首页</a></p>
+{% endblock %}

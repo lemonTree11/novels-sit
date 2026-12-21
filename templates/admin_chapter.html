@@ -1,0 +1,35 @@
+{# =====================================================================
+   admin_chapter.html —— 给指定书籍新增章节的表单页
+
+   后端传入的变量（来自 main.py 的 admin_chapter_form 函数）：
+     book —— 要添加章节的那本书
+
+   提交地址是 /admin/book/{book_id}/chapter，
+   注意这是 POST 路由，和打开本页的 GET 路由是同一个地址、不同方法。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}新增章节 - {{ book.title }}{% endblock %}
+
+{% block content %}
+<h2>给《{{ book.title }}》新增章节</h2>
+
+<form method="post" action="/admin/book/{{ book.id }}/chapter" class="form">
+    <label>章节名（必填）
+        <input type="text" name="title" required maxlength="100" placeholder="例如：第三章">
+    </label>
+    <label>正文（必填）
+        <textarea name="content" rows="12" required placeholder="粘贴或输入章节正文"></textarea>
+    </label>
+    <button type="submit">保存章节</button>
+</form>
+
+{#
+  说明：章节序号（sort）不需要用户填。
+  后端会用"当前最大 sort + 1"自动排到末尾，避免用户手填数字填错导致目录乱序。
+#}
+<p>
+    <a href="/book/{{ book.id }}">查看这本书的目录</a> ｜
+    <a href="/admin">← 返回后台</a>
+</p>
+{% endblock %}

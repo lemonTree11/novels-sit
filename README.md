@@ -7,6 +7,7 @@
 - 首页：书籍列表
 - 详情页：简介 + 章节目录
 - 阅读页：章节正文 + 上一章 / 下一章
+- 后台管理：新增书籍、新增章节（表单提交 + PRG 重定向 + 章节序号自动递增）
 - 书或章节不存在时返回友好 404 页面
 
 ## 本地运行
@@ -14,13 +15,13 @@
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install fastapi uvicorn sqlalchemy jinja2
+pip install fastapi uvicorn sqlalchemy jinja2 python-multipart
 
 python init_data.py   # 插入测试数据，只需执行一次
 python main.py        # 启动服务
 ```
 
-打开 <http://127.0.0.1:8000/>，接口文档在 <http://127.0.0.1:8000/docs>。
+打开 <http://127.0.0.1:8000/>，接口文档在 <http://127.0.0.1:8000/docs>，后台管理在 <http://127.0.0.1:8000/admin>。
 
 ## 测试
 
@@ -29,7 +30,7 @@ pip install pytest httpx httpx2
 python -m pytest -v
 ```
 
-14 条接口用例，覆盖正常场景、首末章导航边界、404 / 422 异常场景。测试使用内存数据库，不会改动本地的 `novel.db`。
+28 条接口用例，覆盖正常场景、首末章导航边界、404 / 422 异常场景、后台表单提交与数据联动。测试使用内存数据库，不会改动本地的 `novel.db`。
 
 ## 更多
 

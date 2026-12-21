@@ -26,13 +26,17 @@ from main import app
 from models import Base, Book, Chapter
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture()
 def db_session_factory():
     """
-    准备一个测试专用的内存数据库，并在里面插入固定数据。
+    准备一套"全新"的测试数据库，并在里面插入固定数据。
 
-    scope="session" 表示整个测试过程只执行一次（所有用例共享），
-    因为建表 + 插数据比较耗时，没必要每个用例都重来一遍。
+    scope 是默认的 function：每条用例都重新建库、重新插数据。
+    为什么不用 session 级别共用一个库？
+      因为后台管理用例会"新增书籍/章节"，
+      如果全测试共用一个库，前一条用例插入的数据会残留下来影响后面的用例
+      （比如断言"共 1 本书"就会失败）。
+      每条用例一套干净数据，是自动化测试里最重要的原则：用例之间必须互不影响。
 
     几个关键点：
     - "sqlite://"（没有路径）表示纯内存数据库，进程结束就没了，不会留下垃圾文件
@@ -68,14 +72,17 @@ def db_session_factory():
 
     yield TestingSessionLocal  # 把会话工厂交给后面的 client 夹具使用
 
+    # 用例结束后释放数据库连接（内存库随之销毁）
+    engine.dispose()
+
 
 @pytest.fixture()
 def client(db_session_factory):
     """
     返回一个能发请求的测试客户端。
 
-    scope 默认是 function，表示每个用例都拿一个新的 client，
-    这样用例之间互相不影响（一个用例改了数据不会影响下一个）。
+    每条用例都拿一个新的 client，配合上面每条用例一套新数据库，
+    保证用例之间完全隔离。
 
     流程：
     1. 定义一个 override_get_db，从内存数据库拿会话

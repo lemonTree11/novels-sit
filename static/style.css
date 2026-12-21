@@ -41,6 +41,70 @@ body {
     color: #222;               /* 接近黑色，不用默认蓝色，更像品牌字 */
 }
 
+/* ---------- 后台表单 ---------- */
+.form {
+    margin: 1rem 0 2rem;
+}
+
+.form label {
+    display: block;        /* 每个字段独占一行，不要挤在一起 */
+    margin-bottom: 12px;
+    font-size: 16px;
+}
+
+.form input,
+.form textarea {
+    display: block;        /* 输入框也独占一行，铺满宽度 */
+    width: 100%;
+    margin-top: 6px;
+    padding: 8px 10px;
+    font-size: 16px;
+    font-family: inherit;  /* 让输入框用和正文一样的字体，否则默认是等宽字体 */
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    box-sizing: border-box; /* 让 padding 算进 100% 宽度里，不然会超出容器 */
+}
+
+.form button {
+    padding: 8px 20px;
+    font-size: 16px;
+    color: #fff;
+    background: #2563eb;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;       /* 鼠标移上去变成小手，暗示可点击 */
+}
+
+.form button:hover {
+    background: #1d4ed8;
+}
+
+/* ---------- 后台书籍列表表格 ---------- */
+.admin-table {
+    width: 100%;
+    border-collapse: collapse;  /* 合并相邻边框，否则表格线会显示成两条 */
+    font-size: 16px;
+}
+
+.admin-table th,
+.admin-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid #eee;
+    text-align: left;
+}
+
+.admin-table th {
+    background: #f7f7f7;
+}
+
+/* ---------- 页头导航链接 ---------- */
+.nav-link {
+    margin-left: 16px;
+    font-size: 15px;
+    color: #2563eb;
+    text-decoration: none;
+}
+
 /* ---------- 书籍列表项 ---------- */
 .book-item {
     border-bottom: 1px solid #eee;  /* 每本书之间用浅色分隔线区隔 */
