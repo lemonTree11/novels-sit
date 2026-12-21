@@ -44,6 +44,74 @@ PAGE_SIZE = 5
 
 
 # ---------------------------------------------------------------------------
+# 书架 / 阅读记录：Cookie 名与序列化工具
+# ---------------------------------------------------------------------------
+# Cookie 的值只能是字符串，所以要把"一堆 id"编码成字符串再存、取出时再解析。
+# 分隔符选点号和短横线，因为 Cookie 规范里分号和逗号都不适合出现在值里。
+SHELF_COOKIE = "mini_shelf"        # 书架：    "1.3.5"
+PROGRESS_COOKIE = "mini_progress"  # 阅读进度："1-2.3-5"（书id-章节id）
+COOKIE_MAX_AGE = 60 * 60 * 24 * 180  # 有效期 180 天（秒）
+
+
+def parse_shelf(raw: str) -> list[int]:
+    """
+    把 Cookie 字符串解析成书 id 列表。
+    只用 isdigit 判断，遇到脏数据（"abc"、"" 、"1..2"）直接跳过，
+    宁可少显示一本书，也不能因为一条烂 Cookie 让整页 500。
+    """
+    result = []
+    for item in (raw or "").split("."):
+        if item.isdigit():
+            book_id = int(item)
+            if book_id not in result:   # 顺手去重，防手工改坏的 Cookie
+                result.append(book_id)
+    return result
+
+
+def dump_shelf(ids: list[int]) -> str:
+    """把书 id 列表编码成 Cookie 字符串，例如 [1, 3, 5] -> "1.3.5" """
+    return ".".join(str(i) for i in ids)
+
+
+def parse_progress(raw: str) -> dict[int, int]:
+    """
+    把阅读进度 Cookie 解析成 {书id: 章节id} 字典。
+    格式 "1-2.3-5"，同样对脏数据做容错。
+    """
+    result = {}
+    for item in (raw or "").split("."):
+        if "-" not in item:
+            continue
+        book_part, chapter_part = item.split("-", 1)
+        if book_part.isdigit() and chapter_part.isdigit():
+            result[int(book_part)] = int(chapter_part)
+    return result
+
+
+def dump_progress(mapping: dict[int, int]) -> str:
+    """把 {书id: 章节id} 编码成 Cookie 字符串，例如 {1: 2} -> "1-2" """
+    return ".".join(f"{book_id}-{chapter_id}" for book_id, chapter_id in mapping.items())
+
+
+def _set_cookie(response, key: str, value: str) -> None:
+    """
+    统一的 Cookie 写入封装，避免每个路由都重复写一堆参数。
+
+    参数含义：
+      max_age  —— 有效期（秒）。不设的话关掉浏览器就没了
+      httponly —— 禁止网页里的 JS 读取这个 Cookie（降低 XSS 偷数据的风险）
+      samesite —— 只在本站请求时发送，缓解跨站请求伪造（CSRF）
+    """
+    response.set_cookie(
+        key=key,
+        value=value,
+        max_age=COOKIE_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 创建应用 & 配置模板、静态文件
 # ---------------------------------------------------------------------------
 
@@ -173,8 +241,17 @@ def book_detail(request: Request, book_id: int, db: Session = Depends(get_db)):
         .all()                                # 取全部结果，返回列表
     )
 
+    # 判断这本书是否已在书架里，用来决定详情页显示"加入书架"还是"已在书架"
+    shelf_ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+
     return templates.TemplateResponse(
-        request, "book_detail.html", {"book": book, "chapters": chapters}
+        request,
+        "book_detail.html",
+        {
+            "book": book,
+            "chapters": chapters,
+            "in_shelf": book_id in shelf_ids,
+        },
     )
 
 
@@ -213,7 +290,7 @@ def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db
 
     # 把计算好的 prev_id / next_id 一起传给模板，
     # read.html 里用 {% if prev_id %} 决定要不要显示"上一章"链接
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         request,
         "read.html",
         {
@@ -222,6 +299,91 @@ def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db
             "prev_id": prev_id,
             "next_id": next_id,
         },
+    )
+
+    # 顺手记下"这本书读到第几章"，存进 Cookie（阅读记录）。
+    # 只写 Cookie 不用查库，所以放在返回前最后一步，逻辑最清楚。
+    progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+    progress[book.id] = chapter.id
+    _set_cookie(response, PROGRESS_COOKIE, dump_progress(progress))
+    return response
+
+
+# ---------------------------------------------------------------------------
+# 书架与阅读记录（无账号版本：存 Cookie）
+# ---------------------------------------------------------------------------
+# 为什么用 Cookie 而不是数据库？
+#   书架是"这台设备上这个人的偏好"，不需要登录就能用，也不需要建表。
+#   缺点也明显：换浏览器、清 Cookie 就没了——这正好是下一步升级成"用户账号"的动机。
+#
+# Cookie 里存什么（都是极简字符串，避免超长和特殊字符）：
+#   书架   mini_shelf     = "1.3.5"      点号分隔的书 id
+#   进度   mini_progress  = "1-2.3-5"    每项是 书id-章节id，点号分隔
+# 注意：Cookie 的值不能包含分号，按规范逗号也不该用，所以这里用点号和短横线做分隔符。
+
+
+@app.post("/shelf/{book_id}")
+def add_to_shelf(book_id: int, request: Request, db: Session = Depends(get_db)):
+    """把一本书加入书架"""
+    book = db.get(Book, book_id)
+    if book is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        )
+
+    ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+
+    # 去重：同一本书点两次"加入书架"不该出现两行
+    if book_id not in ids:
+        ids.append(book_id)
+
+    # 操作完回到详情页，用户能看到按钮变成"已在书架"
+    response = RedirectResponse(url=f"/book/{book_id}", status_code=303)
+    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids))
+    return response
+
+
+@app.post("/shelf/{book_id}/remove")
+def remove_from_shelf(book_id: int, request: Request):
+    """把一本书移出书架"""
+    ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+    ids = [i for i in ids if i != book_id]
+
+    response = RedirectResponse(url="/shelf", status_code=303)
+    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids))
+    return response
+
+
+@app.get("/shelf")
+def shelf(request: Request, db: Session = Depends(get_db)):
+    """我的书架：列出收藏的书 + 上次读到哪一章"""
+    ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+    progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+
+    entries = []
+    if ids:
+        # 一次查出所有收藏的书，避免循环里查库（N+1 查询问题）
+        books = db.query(Book).filter(Book.id.in_(ids)).all()
+        by_id = {b.id: b for b in books}
+
+        for book_id in ids:
+            book = by_id.get(book_id)
+            if book is None:
+                continue  # 书已被删除，Cookie 里的旧 id 直接跳过，不报错
+
+            # 找这本书上次读到的章节，并校验它确实属于这本书
+            # （避免书被换成别的章节 id 后跳错地方）
+            chapter = None
+            chapter_id = progress.get(book_id)
+            if chapter_id:
+                candidate = db.get(Chapter, chapter_id)
+                if candidate is not None and candidate.book_id == book_id:
+                    chapter = candidate
+
+            entries.append({"book": book, "chapter": chapter})
+
+    return templates.TemplateResponse(
+        request, "shelf.html", {"entries": entries, "count": len(entries)}
     )
 
 

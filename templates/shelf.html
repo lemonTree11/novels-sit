@@ -1,0 +1,44 @@
+{# =====================================================================
+   shelf.html —— 我的书架（基于 Cookie，不需要登录）
+
+   后端传入的变量（来自 main.py 的 shelf 函数）：
+     entries —— 列表，每一项是 {"book": Book 对象, "chapter": 上次读到的章节或 None}
+     count   —— 收藏的书籍数量
+
+   说明：
+   - Cookie 里只存了 id，书和章节的详细信息是后端查库拿到的
+   - 如果某本书已被删除，后端会跳过它（Cookie 里的旧 id 不报错）
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}我的书架{% endblock %}
+
+{% block content %}
+<h2>我的书架{% if count %}（{{ count }} 本）{% endif %}</h2>
+
+{% if not entries %}
+    <p>书架还是空的。去<a href="/">首页</a>找本书，在详情页点「加入书架」就会出现在这里。</p>
+{% else %}
+    {% for item in entries %}
+        <div class="shelf-item">
+            <h3><a href="/book/{{ item.book.id }}">{{ item.book.title }}</a></h3>
+            <p class="shelf-author">作者：{{ item.book.author or "—" }}</p>
+
+            {% if item.chapter %}
+                {# 有阅读记录：直接给出"继续阅读"的链接，省去用户重新找章节 #}
+                <p class="shelf-progress">
+                    上次读到：<a href="/read/{{ item.chapter.id }}">{{ item.chapter.title }}</a>
+                </p>
+            {% else %}
+                {# 收藏了但还没读过 #}
+                <p class="shelf-progress">还没开始读</p>
+            {% endif %}
+
+            {# 移出书架用 POST：会改数据，不能用 GET 链接（否则被预加载/爬虫误触发） #}
+            <form method="post" action="/shelf/{{ item.book.id }}/remove" class="inline-form">
+                <button type="submit" class="link-button">移出书架</button>
+            </form>
+        </div>
+    {% endfor %}
+{% endif %}
+{% endblock %}

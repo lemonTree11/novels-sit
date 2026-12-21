@@ -277,6 +277,49 @@ html[data-reader-theme="dark"] .toolbar-sep {
     text-decoration: none;
 }
 
+/* ---------- 我的书架 ---------- */
+.shelf-item {
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #eee;
+}
+
+html[data-reader-theme="dark"] .shelf-item {
+    border-bottom-color: #3a3a3a;
+}
+
+.shelf-author,
+.shelf-status {
+    font-size: 15px;
+    color: #666;
+}
+
+html[data-reader-theme="dark"] .shelf-author,
+html[data-reader-theme="dark"] .shelf-status {
+    color: #9a9a9a;
+}
+
+.shelf-progress {
+    font-size: 15px;
+}
+
+/* 让表单和周围文字待在同一行，不要独占整行 */
+.inline-form {
+    display: inline;
+    margin: 0;
+}
+
+/* 把按钮做成"文字链接"的样子：用于"移出书架"这类轻量操作 */
+button.link-button {
+    padding: 0;
+    font-size: 15px;
+    color: #2563eb;
+    background: none;
+    border: 0;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 /* ---------- 书籍列表项 ---------- */
 .book-item {
     border-bottom: 1px solid #eee;  /* 每本书之间用浅色分隔线区隔 */
