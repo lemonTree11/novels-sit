@@ -1,5 +1,5 @@
 {# =====================================================================
-   read.html —— 阅读页：章节正文 + 上一章 / 下一章导航
+   read.html —— 阅读页：章节正文 + 阅读设置工具栏 + 上一章/下一章导航
 
    后端传入的变量（来自 main.py 的 read_chapter 函数）：
      book     —— 所属的 Book 对象
@@ -7,11 +7,9 @@
      prev_id  —— 上一章的 id；如果是第一章，值为 None
      next_id  —— 下一章的 id；如果是最后一章，值为 None
 
-   为什么首页/详情页传 id 给模板、这里传 prev_id/next_id？
-   因为"上一章是谁"这个计算需要拿到整本书的章节列表才能算，
-   放在后端算完再交给模板，模板只负责显示，逻辑更清楚。
-
-   ⚠️ 注意：Jinja2 注释不支持嵌套，注释里不要再写注释符号。
+   本页额外包含"阅读体验"工具栏：
+     字号加减、背景色（白/米黄/护眼绿/夜间），选择存在浏览器 localStorage 里，
+     刷新页面、下次打开都还记得。全部由 static/reader.js 处理，后端不参与。
    ===================================================================== #}
 {% extends "base.html" %}
 
@@ -19,6 +17,34 @@
 {% block title %}{{ chapter.title }} - {{ book.title }}{% endblock %}
 
 {% block content %}
+
+{#
+  阅读设置工具栏
+  说明：
+  - 每个按钮用 data-* 属性标记"它是干什么的"，JS 只需读属性就知道该做什么，
+    不用给每个按钮写一个 id + 事件监听（这叫"事件委托 + 数据驱动"，更省事）
+  - class="active" 由 JS 动态加在"当前选中的背景色"按钮上
+  - button 的 type 必须是 button，不能是 submit，
+    否则在表单里会被当成提交按钮（虽然这里没有表单，但养成习惯）
+#}
+<div class="reader-toolbar">
+    <span class="toolbar-label">字号</span>
+    <button type="button" data-font="-1" title="缩小字号">A-</button>
+    <button type="button" data-font="1" title="放大字号">A+</button>
+
+    <span class="toolbar-sep"></span>
+
+    <span class="toolbar-label">背景</span>
+    <button type="button" data-theme="light" title="白色">白</button>
+    <button type="button" data-theme="sepia" title="米黄">米黄</button>
+    <button type="button" data-theme="green" title="护眼绿">护眼</button>
+    <button type="button" data-theme="dark" title="夜间">夜间</button>
+
+    <span class="toolbar-sep"></span>
+
+    <button type="button" id="reader-reset" title="恢复默认字号和背景">复位</button>
+</div>
+
 <h2>{{ chapter.title }}</h2>
 
 {#
@@ -41,4 +67,9 @@
     {# 只有存在下一章时才渲染这个链接 #}
     {% if next_id %}<a href="/read/{{ next_id }}">下一章</a>{% endif %}
 </div>
+{% endblock %}
+
+{# 阅读设置逻辑：只在本页加载，其他页面不需要 #}
+{% block scripts %}
+<script src="/static/reader.js"></script>
 {% endblock %}

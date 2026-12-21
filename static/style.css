@@ -3,20 +3,129 @@
 
    由 templates/base.html 里的 <link href="/static/style.css"> 引入，
    实际文件位置：static/style.css（main.py 里通过 StaticFiles 挂载了 /static）
+
+   配色由 CSS 变量控制，阅读页的 static/reader.js 通过给 <html> 加
+   data-reader-theme 属性来切换主题，样式表负责具体的颜色值。
    ===================================================================== */
+
+/* ---------- 主题配色变量 ---------- */
+:root {
+    --page-bg: #ffffff;         /* 页面背景 */
+    --page-fg: #222222;         /* 正文颜色 */
+    --reader-font-size: 18px;   /* 阅读页正文字号，JS 会动态覆盖这个变量 */
+}
+
+/* 四种背景主题：只覆盖变量，其他样式自动跟着变 */
+html[data-reader-theme="sepia"] {
+    --page-bg: #f5ecd9;
+    --page-fg: #3b2f1f;
+}
+
+html[data-reader-theme="green"] {
+    --page-bg: #cce8cf;
+    --page-fg: #1f3322;
+}
+
+html[data-reader-theme="dark"] {
+    --page-bg: #1b1b1b;
+    --page-fg: #c9c9c9;
+}
 
 /* ---------- 页面整体 ---------- */
 body {
     max-width: 800px;      /* 最大宽度 800px，宽屏下不会拉得太长，读起来更舒服 */
     margin: 0 auto;        /* 左右 auto 实现水平居中 */
     padding: 20px;         /* 四周留白 */
-    font-size: 18px;       /* 正文字号比默认大一点，正文阅读更友好 */
+    font-size: 18px;       /* 正文字号比默认大一点，长时间阅读更友好 */
     line-height: 1.8;      /* 行高 1.8 倍，长文本不压迫 */
+    background: var(--page-bg);
+    color: var(--page-fg);
+    /* 切换主题时颜色平滑过渡，避免突然闪一下刺眼 */
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* 链接颜色：默认蓝色在深色背景上看不清，夜间主题单独调亮 */
+a {
+    color: #2563eb;
+}
+
+html[data-reader-theme="dark"] a {
+    color: #7cb0ff;
+}
+
+/* ---------- 阅读页：阅读设置工具栏 ---------- */
+.reader-toolbar {
+    display: flex;
+    flex-wrap: wrap;       /* 窄屏时按钮自动换行，不会挤成一坨 */
+    gap: 8px;
+    align-items: center;
+    padding: 10px 12px;
+    margin-bottom: 1.5rem;
+    font-size: 14px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    background: #fafafa;
+}
+
+html[data-reader-theme="dark"] .reader-toolbar {
+    background: #262626;
+    border-color: #3a3a3a;
+}
+
+.reader-toolbar button {
+    padding: 4px 10px;
+    font-size: 14px;
+    color: #333;
+    background: #fff;
+    border: 1px solid #ccc;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+html[data-reader-theme="dark"] .reader-toolbar button {
+    color: #ddd;
+    background: #333;
+    border-color: #4a4a4a;
+}
+
+.reader-toolbar button:hover {
+    border-color: #2563eb;
+    color: #2563eb;
+}
+
+/* 当前选中的背景色按钮高亮，告诉用户"现在用的是这个" */
+.reader-toolbar button.active {
+    color: #fff;
+    background: #2563eb;
+    border-color: #2563eb;
+}
+
+.toolbar-label {
+    color: #666;
+}
+
+html[data-reader-theme="dark"] .toolbar-label {
+    color: #9a9a9a;
+}
+
+/* 竖直分隔线，把工具栏分成"字号 / 背景 / 复位"三组 */
+.toolbar-sep {
+    width: 1px;
+    height: 18px;
+    background: #ddd;
+    margin: 0 4px;
+}
+
+html[data-reader-theme="dark"] .toolbar-sep {
+    background: #4a4a4a;
 }
 
 /* ---------- 章节正文 ---------- */
 .content {
     margin: 2rem 0;        /* 上下留白，2rem ≈ 32px */
+    /* 字号来自 CSS 变量：默认 18px，reader.js 改这个变量就能整体缩放正文。
+       18px 是兜底值，万一 JS 没加载也不至于没字号 */
+    font-size: var(--reader-font-size, 18px);
     /* pre-line 的作用：保留文本里的换行符，但合并多余空格。
        这样数据库里存的多段正文能按原样分段显示，
        配合模板里的 |safe 一起使用。 */

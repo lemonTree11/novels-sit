@@ -35,5 +35,13 @@
         {# 内容占位区：子模板把自己页面的主体 HTML 塞到这里 #}
         {% block content %}{% endblock %}
     </main>
+
+    {#
+      脚本占位区：只有需要 JS 的页面才填这里。
+      放在 </body> 前面（而不是 <head> 里）是有意的：
+      这样脚本执行时页面元素已经全部存在，不用等 DOMContentLoaded 也能直接操作。
+      目前只有阅读页用到了它（字号 / 背景色切换）。
+    #}
+    {% block scripts %}{% endblock %}
 </body>
 </html>

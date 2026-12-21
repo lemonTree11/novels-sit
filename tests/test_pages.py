@@ -182,3 +182,45 @@ def test_docs_page_available(client):
     resp = client.get("/docs")
 
     assert resp.status_code == 200
+
+
+# ===========================================================================
+# 七、阅读页的阅读设置（字号 / 背景色）
+#    这部分逻辑跑在浏览器里，pytest 测不到 localStorage 的实际效果，
+#    但可以测"页面契约"：工具栏元素、脚本引用、脚本文件本身是否可访问。
+#    真正的交互验证留给阶段 12 的 Playwright 端到端用例。
+# ===========================================================================
+def test_reader_toolbar_present(client):
+    """阅读页要渲染出字号和背景色按钮"""
+    resp = client.get("/read/1")
+    html = resp.text
+
+    assert "reader-toolbar" in html
+    # 字号 +/- 按钮
+    assert 'data-font="-1"' in html
+    assert 'data-font="1"' in html
+    # 四种背景色按钮
+    for theme in ("light", "sepia", "green", "dark"):
+        assert f'data-theme="{theme}"' in html
+    # 复位按钮
+    assert 'id="reader-reset"' in html
+
+
+def test_reader_script_included(client):
+    """阅读页要引入 reader.js，其他页面不需要（避免无意义加载）"""
+    read_page = client.get("/read/1").text
+    assert '/static/reader.js' in read_page
+
+    home_page = client.get("/").text
+    assert "reader.js" not in home_page
+
+
+def test_reader_js_available(client):
+    """脚本文件能被正常加载，且内容里包含关键的 localStorage 读写"""
+    resp = client.get("/static/reader.js")
+
+    assert resp.status_code == 200
+    assert "javascript" in resp.headers["content-type"]
+    # 存储键名和主题应用逻辑是这套功能的骨架，确认脚本没被截断
+    assert "mini-reader-settings" in resp.text
+    assert "data-reader-theme" in resp.text
