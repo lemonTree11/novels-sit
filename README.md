@@ -11,6 +11,7 @@
 - 书架与阅读记录：加入/移出书架、自动记录读到哪一章并"继续阅读"，基于 Cookie，无需登录
 - 后台管理：新增书籍、新增章节（表单提交 + PRG 重定向 + 章节序号自动递增）
 - 书或章节不存在时返回友好 404 页面
+- 自动化测试：65 条接口用例 + 9 条 Playwright 端到端用例
 
 ## 本地运行
 
@@ -30,11 +31,18 @@ python main.py        # 启动服务
 ## 测试
 
 ```powershell
-pip install pytest httpx httpx2
-python -m pytest -v
+pip install pytest httpx httpx2 playwright==1.65.2
+python -m playwright install chromium   # 首次跑端到端用例前执行一次
+
+python -m pytest -m "not e2e"   # 只跑接口用例，约 2 秒
+python -m pytest -m e2e         # 只跑端到端用例，约 15 秒
+python -m pytest                # 全部 74 条
 ```
 
-65 条接口用例，覆盖正常场景、首末章导航边界、404 / 422 异常、后台表单提交与数据联动、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错。测试使用内存数据库，不会改动本地的 `novel.db`。
+- **65 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、404 / 422 异常、后台表单提交与数据联动、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错。使用内存数据库，不会改动本地的 `novel.db`。
+- **9 条端到端用例**（`pytest` + `Playwright`）：真开 Chromium 浏览器，覆盖「首页→详情→阅读」核心旅程、下一章跳转、字号调节、夜间主题、刷新后设置保留（localStorage）、加入书架并刷新仍在、书架显示阅读进度、搜索流程。用例会自建临时服务（动态空闲端口 + 临时数据库 + 后台线程），不依赖手动启动的 8000 端口。
+
+> `playwright` 版本锁在 `1.65.2`，它对应的浏览器内核是 `chromium-1255`。换版本会报 `Executable doesn't exist`，需重新执行 `playwright install chromium`。
 
 ## 更多
 
