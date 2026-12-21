@@ -22,6 +22,15 @@ python main.py        # 启动服务
 
 打开 <http://127.0.0.1:8000/>，接口文档在 <http://127.0.0.1:8000/docs>。
 
+## 测试
+
+```powershell
+pip install pytest httpx httpx2
+python -m pytest -v
+```
+
+14 条接口用例，覆盖正常场景、首末章导航边界、404 / 422 异常场景。测试使用内存数据库，不会改动本地的 `novel.db`。
+
 ## 更多
 
 项目进度、代码结构、知识点和踩坑记录见 [学习文档.md](学习文档.md)。
