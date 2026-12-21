@@ -1,0 +1,37 @@
+{# =====================================================================
+   base.html —— 所有页面的公共骨架（母版）
+
+   作用：把 <head>、导航栏这些"每个页面都一样"的部分集中写一次，
+        其他页面用 {% extends "base.html" %} 继承本文件，
+        只需要填 {% block content %} 里面的内容。
+
+   模板语法速查：
+     双大括号包住变量名                 输出变量，会自动做 HTML 转义（防 XSS）
+     block ... endblock                定义一个可被子模板覆盖的区域
+     extends "xxx.html"               声明继承哪个母版（必须写在文件第一行）
+     花括号加井号包住的内容             模板注释，不会输出到最终 HTML 里
+
+   ⚠️ 注意：Jinja2 的注释不支持嵌套。在注释内部再写一对注释符号，
+      会导致外层注释被提前闭合，后面的文字被当成正文输出到页面上。
+   ===================================================================== #}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    {# 标题块：子模板可以覆盖它，比如详情页显示书名。没覆盖就用默认值"书籍阅读" #}
+    <title>{% block title %}mini读书{% endblock %} - mini读书</title>
+    {# /static/... 对应 main.py 里挂载的静态目录 #}
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <header>
+        {# 站点品牌名：点它任何页面都能回首页 #}
+        <a href="/" class="brand">mini读书</a>
+    </header>
+
+    <main>
+        {# 内容占位区：子模板把自己页面的主体 HTML 塞到这里 #}
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

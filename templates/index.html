@@ -1,0 +1,33 @@
+{# =====================================================================
+   index.html —— 首页：展示全部书籍列表
+
+   后端传入的变量（来自 main.py 的 index 函数）：
+     books —— Book 对象列表，例如 [<Book 测试书籍>]
+
+   页面结构：每本书显示 书名（可点击进详情）、作者、简介
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{# 覆盖母版的标题 #}
+{% block title %}首页{% endblock %}
+
+{% block content %}
+<h2>书籍列表</h2>
+
+{# 遍历书籍列表：b 是每一轮的 Book 对象 #}
+{# 如果 books 是空列表，这个 for 循环一次都不会执行，页面上什么都不显示 #}
+{% for b in books %}
+    <div class="book-item">
+        {# b.id、b.title 这些属性来自 models.py 里 Book 类的字段定义 #}
+        {# 链接指向详情页路由 /book/{book_id}，对应 main.py 里的 book_detail #}
+        <h3><a href="/book/{{ b.id }}">{{ b.title }}</a></h3>
+        <p>作者：{{ b.author }}</p>
+        <p>{{ b.intro }}</p>
+    </div>
+{% endfor %}
+
+{# 列表为空时给个友好提示（可选写法，用 if 判断即可开启） #}
+{% if not books %}
+    <p>还没有书籍，先运行 init_data.py 插入测试数据吧。</p>
+{% endif %}
+{% endblock %}

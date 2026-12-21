@@ -1,0 +1,44 @@
+{# =====================================================================
+   read.html —— 阅读页：章节正文 + 上一章 / 下一章导航
+
+   后端传入的变量（来自 main.py 的 read_chapter 函数）：
+     book     —— 所属的 Book 对象
+     chapter  —— 当前要阅读的 Chapter 对象
+     prev_id  —— 上一章的 id；如果是第一章，值为 None
+     next_id  —— 下一章的 id；如果是最后一章，值为 None
+
+   为什么首页/详情页传 id 给模板、这里传 prev_id/next_id？
+   因为"上一章是谁"这个计算需要拿到整本书的章节列表才能算，
+   放在后端算完再交给模板，模板只负责显示，逻辑更清楚。
+
+   ⚠️ 注意：Jinja2 注释不支持嵌套，注释里不要再写注释符号。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{# 标签页显示"章节名 - 书名" #}
+{% block title %}{{ chapter.title }} - {{ book.title }}{% endblock %}
+
+{% block content %}
+<h2>{{ chapter.title }}</h2>
+
+{#
+   |safe 是 Jinja2 的过滤器，含义是"这段内容不要做 HTML 转义，原样输出"。
+   如果不加 |safe，正文里换行会被吃掉、富文本标签会被显示成源码。
+   ⚠️ 安全提醒：|safe 只适合"你自己完全信任的内容"。
+      如果将来让用户提交章节内容，直接 |safe 会有 XSS 风险，
+      那时需要先做 HTML 清洗（过滤 script 等危险标签）。
+   样式里的 white-space: pre-line 负责把文本中的换行保留成视觉换行。
+#}
+<div class="content">{{ chapter.content|safe }}</div>
+
+<div class="nav">
+    {# 只有存在上一章时才渲染这个链接 #}
+    {% if prev_id %}<a href="/read/{{ prev_id }}">上一章</a>{% endif %}
+
+    {# 回到本书目录 #}
+    <a href="/book/{{ book.id }}">目录</a>
+
+    {# 只有存在下一章时才渲染这个链接 #}
+    {% if next_id %}<a href="/read/{{ next_id }}">下一章</a>{% endif %}
+</div>
+{% endblock %}

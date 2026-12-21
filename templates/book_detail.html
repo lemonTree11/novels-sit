@@ -1,0 +1,35 @@
+{# =====================================================================
+   book_detail.html —— 书籍详情页：简介 + 章节目录
+
+   后端传入的变量（来自 main.py 的 book_detail 函数）：
+     book     —— 单个 Book 对象
+     chapters —— 这本书的 Chapter 对象列表，已按 sort 字段升序排好
+
+   风险点：如果 book 是 None，模板里访问 book.title 会报错，
+          所以 main.py 里已经先判断过"书不存在就返回 404 页面"。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{# 标签页标题显示书名 #}
+{% block title %}{{ book.title }}{% endblock %}
+
+{% block content %}
+{# 书名、作者、简介 #}
+<h2>{{ book.title }}</h2>
+<p>作者：{{ book.author }}</p>
+<p>{{ book.intro }}</p>
+
+{# 章节列表（目录） #}
+<h3>目录</h3>
+{% for c in chapters %}
+    {# 每个章节一个链接，指向阅读页 /read/{chapter_id} #}
+    <div><a href="/read/{{ c.id }}">{{ c.title }}</a></div>
+{% endfor %}
+
+{# 书里还没有章节时的提示 #}
+{% if not chapters %}
+    <p>这本书还没有章节内容。</p>
+{% endif %}
+
+<p><a href="/">← 返回首页</a></p>
+{% endblock %}
