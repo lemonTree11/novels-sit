@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# ============================================================
+# mini读书 —— 一键部署脚本（Ubuntu 20.04+ / Debian 11+）
+#
+# 它做了 5 件事（每一件都能单独看懂，见 DEPLOY.md 的手动分步版）：
+#   1. 装系统依赖：python3-venv、nginx、git
+#   2. 建虚拟环境并装 Python 依赖（requirements.txt）
+#   3. 初始化 SQLite 数据库（只在库不存在时初始化，不会覆盖线上数据）
+#   4. 装进程守护：有 systemd 用 systemd，没有就用 supervisord
+#   5. 配 Nginx 反向代理并验证
+#
+# 用法：
+#   sudo bash deploy/deploy.sh
+#   sudo ADMIN_PASSWORD='你的强口令' bash deploy/deploy.sh
+#   sudo APP_DIR=/opt/novels-site NGINX_PORT=80 bash deploy/deploy.sh
+#
+# 可覆盖的变量（都有默认值）：
+#   APP_DIR         项目目录（默认：本脚本的上一级目录）
+#   ADMIN_PASSWORD  后台口令（默认：MiniReader@2026 —— 上线务必改掉）
+#   NGINX_PORT      Nginx 监听端口（默认 80；沙箱环境禁绑 80 时改 8001）
+#   APP_PORT        应用监听端口（默认 8000，只监听 127.0.0.1）
+#   REPO_URL        代码仓库地址（当前目录没有 main.py 时才 clone）
+# ============================================================
+set -euo pipefail   # 任一命令失败就停；用到未定义变量就报错；管道错误也传出来
+
+# ---------- 1. 参数与前置检查 ----------
+APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-MiniReader@2026}"
+NGINX_PORT="${NGINX_PORT:-80}"
+APP_PORT="${APP_PORT:-8000}"
+REPO_URL="${REPO_URL:-https://github.com/lemonTree11/novels-sit.git}"
+# 用 sudo 运行时，服务应该归发起 sudo 的那个用户，而不是 root
+APP_USER="${APP_USER:-${SUDO_USER:-$(id -un)}}"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "请用 sudo 运行：sudo bash deploy/deploy.sh"
+    exit 1
+fi
+
+echo "=============================================="
+echo " 部署目录 : $APP_DIR"
+echo " 运行用户 : $APP_USER"
+echo " 应用端口 : 127.0.0.1:$APP_PORT"
+echo " Nginx端口: $NGINX_PORT"
+echo "=============================================="
+
+# ---------- 2. 系统依赖 ----------
+echo "[1/6] 安装系统依赖 ..."
+export DEBIAN_FRONTEND=noninteractive   # 避免 apt 弹交互问询卡住脚本
+apt-get update -qq
+apt-get install -y -qq python3 python3-venv python3-pip nginx git curl > /dev/null
+
+# ---------- 3. 代码 ----------
+echo "[2/6] 准备代码 ..."
+if [ ! -f "$APP_DIR/main.py" ]; then
+    echo "  当前目录没有 main.py，从仓库克隆到 $APP_DIR"
+    mkdir -p "$APP_DIR"
+    git clone --depth 1 "$REPO_URL" "$APP_DIR"
+else
+    echo "  检测到 $APP_DIR/main.py，就地部署，不重新克隆"
+fi
+cd "$APP_DIR"
+
+# ---------- 4. Python 依赖 ----------
+echo "[3/6] 创建虚拟环境并安装依赖 ..."
+if [ ! -x "$APP_DIR/.venv/bin/python" ]; then
+    python3 -m venv .venv
+fi
+"$APP_DIR/.venv/bin/pip" install --quiet --upgrade pip
+"$APP_DIR/.venv/bin/pip" install --quiet -r requirements.txt
+echo "  已装：$("$APP_DIR/.venv/bin/python" -c 'import fastapi,uvicorn,sqlalchemy,jinja2;print(f"fastapi {fastapi.__version__}, uvicorn {uvicorn.__version__}")')"
+
+# ---------- 5. 数据库 ----------
+echo "[4/6] 检查数据库 ..."
+if [ ! -f "$APP_DIR/novel.db" ]; then
+    echo "  数据库不存在，执行初始化（插入示例书籍）"
+    "$APP_DIR/.venv/bin/python" init_data.py
+else
+    echo "  数据库已存在，跳过初始化（不会覆盖线上数据）"
+fi
+# 数据库和上传目录必须可写，否则后台新增/上传会 500
+touch "$APP_DIR/novel.db"
+mkdir -p "$APP_DIR/static/covers" "$APP_DIR/logs"
+chown -R "$APP_USER":"$APP_USER" "$APP_DIR/novel.db" "$APP_DIR/static/covers" "$APP_DIR/logs" 2>/dev/null || true
+
+# ---------- 6. 进程守护 ----------
+echo "[5/6] 配置进程守护 ..."
+mkdir -p "$APP_DIR/logs" "$APP_DIR/deploy"
+
+# 判断依据：PID 1 到底是不是 systemd。
+# 容器里 PID 1 往往是 dumb-init / tini，systemctl 命令存在但用不了。
+if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then
+    echo "  检测到 systemd，用 systemd 守护"
+    sed -e "s#__APP_DIR__#$APP_DIR#g" \
+        -e "s#User=www-data#User=$APP_USER#" \
+        -e "s#Group=www-data#Group=$(id -gn "$APP_USER")#" \
+        -e "s#ADMIN_PASSWORD=MiniReader@2026#ADMIN_PASSWORD=$ADMIN_PASSWORD#" \
+        deploy/novels-site.service > /etc/systemd/system/novels-site.service
+    systemctl daemon-reload
+    systemctl enable novels-site > /dev/null 2>&1 || true
+    systemctl restart novels-site
+    sleep 3
+    systemctl --no-pager --lines=5 status novels-site || true
+else
+    echo "  没有 systemd（容器环境），用 supervisord 守护"
+    if ! command -v supervisord > /dev/null; then
+        echo "  安装 supervisord ..."
+        apt-get install -y -qq supervisor > /dev/null
+    fi
+    sed -e "s#__APP_DIR__#$APP_DIR#g" \
+        -e "s#MiniReader@2026#$ADMIN_PASSWORD#" \
+        deploy/supervisord.conf > deploy/supervisord.runtime.conf
+    # 已有实例则重载，没有则启动
+    if [ -S "$APP_DIR/deploy/supervisor.sock" ] && supervisorctl -c deploy/supervisord.runtime.conf status > /dev/null 2>&1; then
+        supervisorctl -c deploy/supervisord.runtime.conf reread
+        supervisorctl -c deploy/supervisord.runtime.conf update
+    else
+        supervisord -c deploy/supervisord.runtime.conf
+        sleep 5
+    fi
+    supervisorctl -c deploy/supervisord.runtime.conf status || true
+fi
+
+# ---------- 7. Nginx ----------
+echo "[6/6] 配置 Nginx 反向代理 ..."
+sed -e "s#__APP_DIR__#$APP_DIR#g" \
+    -e "s#listen 80 default_server#listen $NGINX_PORT default_server#" \
+    -e "s#listen \[::\]:80 default_server#listen [::]:$NGINX_PORT default_server#" \
+    deploy/nginx.conf > /etc/nginx/sites-available/novels-site
+ln -sf /etc/nginx/sites-available/novels-site /etc/nginx/sites-enabled/novels-site
+# 默认站点也 listen 80 default_server，会冲突，必须停用
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+service nginx restart > /dev/null 2>&1 || nginx -s reload
+
+# ---------- 8. 验证 ----------
+echo
+echo "=============================================="
+echo " 验证结果"
+echo "=============================================="
+sleep 2
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$NGINX_PORT/" || echo "000")
+echo " 首页           : HTTP $CODE   (期望 200)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$NGINX_PORT/static/style.css" || echo "000")
+echo " 静态文件        : HTTP $CODE   (期望 200，由 Nginx 直接返回)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$NGINX_PORT/admin" || echo "000")
+echo " 未登录访问后台   : HTTP $CODE   (期望 303，跳转登录页)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$NGINX_PORT/book/1" || echo "000")
+echo " 书籍详情页      : HTTP $CODE   (期望 200)"
+echo
+echo " 访问地址：http://<服务器公网IP>:$NGINX_PORT/"
+echo " 后台地址：http://<服务器公网IP>:$NGINX_PORT/admin"
+if [ "$ADMIN_PASSWORD" = "MiniReader@2026" ]; then
+    echo
+    echo " !! 提醒：后台口令还是默认值，上线前务必改："
+    echo "    ADMIN_PASSWORD='你的强口令' bash deploy/deploy.sh"
+fi
+echo "=============================================="

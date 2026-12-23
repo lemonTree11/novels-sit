@@ -1,0 +1,50 @@
+# ============================================================
+# mini读书 —— systemd 服务单元（有 systemd 的真实服务器用）
+#
+# 安装：
+#   sudo cp deploy/novels-site.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now novels-site
+#
+# 常用命令：
+#   systemctl status novels-site     看状态
+#   systemctl restart novels-site    重启
+#   journalctl -u novels-site -f     实时看日志
+#
+# 说明：__APP_DIR__ 由 deploy.sh 自动替换为实际项目路径。
+#      没有 systemd 的环境（如 Docker 容器）请改用 deploy/supervisord.conf。
+# ============================================================
+[Unit]
+Description=mini读书 FastAPI 阅读站
+After=network.target
+
+[Service]
+Type=simple
+# 运行用户：建议用专门的低权限账号，这里按普通用户部署
+User=www-data
+Group=www-data
+WorkingDirectory=__APP_DIR__
+
+# 生产口令：改掉默认值！也可以用 EnvironmentFile 从文件读，权限 600
+Environment="ADMIN_PASSWORD=MiniReader@2026"
+Environment="PYTHONUNBUFFERED=1"
+
+# 启动命令：单进程 uvicorn，进程守护交给 systemd
+ExecStart=__APP_DIR__/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
+
+# 挂了自动重启（always = 任何原因退出都拉起）
+Restart=always
+RestartSec=3
+
+# 停止时连同子进程一起收掉，避免残留进程占着 8000 端口
+KillMode=mixed
+TimeoutStopSec=10
+
+# 安全加固：限制可写目录（SQLite 数据库和上传的封面需要可写）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=__APP_DIR__
+
+[Install]
+WantedBy=multi-user.target

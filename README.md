@@ -14,13 +14,14 @@
 - 后台口令保护：未登录访问 `/admin` 一律跳登录页（中间件按路径前缀默认拒绝），凭证用 HMAC 摘要而非明文密码
 - 书或章节不存在时返回友好 404 页面
 - 自动化测试：109 条接口用例 + 14 条 Playwright 端到端用例
+- 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
 
 ## 本地运行
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install fastapi uvicorn sqlalchemy jinja2 python-multipart
+pip install -r requirements.txt
 
 python init_data.py        # 插入测试数据，只需执行一次
 python migrate_add_cover.py # 如果你的库是早期版本建的（没有 cover 字段），跑一次；新库无需执行
@@ -55,6 +56,28 @@ python -m pytest                # 全部 123 条
 - **14 条端到端用例**（`pytest` + `Playwright`）：真开 Chromium 浏览器，覆盖「首页→详情→阅读」核心旅程、下一章跳转、字号调节、夜间主题、刷新后设置保留（localStorage）、加入书架并刷新仍在、书架显示阅读进度、搜索流程、后台编辑书名与 confirm 弹窗删除、口令登录与浏览器内真实退出。用例会自建临时服务（动态空闲端口 + 临时数据库 + 后台线程），不依赖手动启动的 8000 端口。
 
 > `playwright` 版本锁在 `1.65.2`，它对应的浏览器内核是 `chromium-1255`。换版本会报 `Executable doesn't exist`，需重新执行 `playwright install chromium`。
+
+## 部署到云服务器
+
+Linux 服务器（Ubuntu 20.04+ / Debian 11+）上一条命令：
+
+```bash
+git clone https://github.com/lemonTree11/novels-sit.git /opt/novels-site
+cd /opt/novels-site
+sudo ADMIN_PASSWORD='换成你的强口令' bash deploy/deploy.sh
+```
+
+脚本自动完成：装依赖 → 建 venv → 初始化库 → 配进程守护（有 systemd 用 systemd，容器里用 supervisord）→ 配 Nginx 反代 → 自检 4 个 URL。
+
+| 文件 | 作用 |
+|---|---|
+| `requirements.txt` | 锁死生产依赖版本，和开发环境一致 |
+| `deploy/deploy.sh` | 一键部署脚本 |
+| `deploy/nginx.conf` | Nginx 反代 + 静态文件 + 5MB 上传上限 |
+| `deploy/novels-site.service` | systemd 守护单元 |
+| `deploy/supervisord.conf` | 无 systemd 环境（Docker）的守护配置 |
+
+完整步骤、验证清单、故障排查（502 / 413 / 静态 404 / 端口占用）见 **[DEPLOY.md](DEPLOY.md)**。
 
 ## 更多
 

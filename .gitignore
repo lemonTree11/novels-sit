@@ -30,3 +30,10 @@ static/covers/*
 .DS_Store
 Thumbs.db
 *.bak
+
+# 部署运行期产物（由 deploy.sh 现场生成，不进仓库）
+logs/
+deploy/supervisor.sock
+deploy/supervisord.runtime.conf
+deploy/supervisord.log
+deploy/supervisord.pid
