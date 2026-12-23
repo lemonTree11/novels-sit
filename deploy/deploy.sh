@@ -45,10 +45,29 @@ echo " Nginx端口: $NGINX_PORT"
 echo "=============================================="
 
 # ---------- 2. 系统依赖 ----------
-echo "[1/6] 安装系统依赖 ..."
+echo "[1/6] 检查系统依赖 ..."
 export DEBIAN_FRONTEND=noninteractive   # 避免 apt 弹交互问询卡住脚本
-apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip nginx git curl > /dev/null
+
+# 先查现有环境缺什么，缺什么才装什么。
+# 为什么不无脑 apt-get install：
+#   有些环境 apt 源根本不可达（内网、沙箱、没配镜像），但依赖其实早就装好了，
+#   无脑装会让脚本第一行就失败退出 —— 明明能部署的环境被硬拦住。
+need_pkgs=()
+command -v nginx > /dev/null || need_pkgs+=(nginx)
+command -v git   > /dev/null || need_pkgs+=(git)
+command -v curl  > /dev/null || need_pkgs+=(curl)
+python3 -c "import ensurepip" 2>/dev/null || need_pkgs+=(python3-venv)   # venv 靠 ensurepip 建
+
+if [ ${#need_pkgs[@]} -eq 0 ]; then
+    echo "  nginx / git / curl / python3-venv 均已具备，跳过 apt"
+else
+    echo "  缺少并准备安装：${need_pkgs[*]}"
+    apt-get update -qq || echo "  警告：apt 源部分不可达，尝试继续（已装的包不受影响）"
+    if ! apt-get install -y -qq "${need_pkgs[@]}" > /dev/null; then
+        echo "  !! 依赖安装失败，请先手动装好后再跑：apt-get install -y ${need_pkgs[*]}"
+        exit 1
+    fi
+fi
 
 # ---------- 3. 代码 ----------
 echo "[2/6] 准备代码 ..."
@@ -105,7 +124,10 @@ else
     echo "  没有 systemd（容器环境），用 supervisord 守护"
     if ! command -v supervisord > /dev/null; then
         echo "  安装 supervisord ..."
-        apt-get install -y -qq supervisor > /dev/null
+        if ! apt-get install -y -qq supervisor > /dev/null; then
+            echo "  !! supervisord 安装失败。可改用 systemd，或手动 pip install supervisor"
+            exit 1
+        fi
     fi
     sed -e "s#__APP_DIR__#$APP_DIR#g" \
         -e "s#MiniReader@2026#$ADMIN_PASSWORD#" \
