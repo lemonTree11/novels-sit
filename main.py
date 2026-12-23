@@ -12,9 +12,13 @@ main.py —— mini读书站的程序入口
 然后浏览器访问 http://127.0.0.1:8000/
 """
 
+import hashlib
+import hmac
 import math
+import os
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Depends, Form, Query, File, UploadFile, HTTPException
 from fastapi.responses import RedirectResponse
@@ -189,6 +193,70 @@ def delete_cover_file(cover: str | None) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 后台口令保护
+# ---------------------------------------------------------------------------
+# 目标：没登录的人不能进 /admin，也就不能删你的书。
+#
+# 为什么不用"用户表 + 密码哈希"那一套？
+#   这个项目只有一个管理员，建表、注册、找回密码都是纯粹的浪费。
+#   真实系统里"单管理员"也常用这种方案（比如很多自带的后台面板）。
+#
+# 密码从哪来？
+#   生产环境用环境变量 ADMIN_PASSWORD 注入，代码里只留一个本地开发用的默认值。
+#   ⚠️ 那个默认密码必须当成"公开的"：它写在代码里，谁看仓库都知道。
+#   部署到公网前一定要改，学习文档里有说明。
+
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "mini-admin-123")
+ADMIN_COOKIE = "mini_admin"          # 登录凭证 Cookie 的名字
+ADMIN_COOKIE_MAX_AGE = 60 * 60 * 8   # 8 小时，比书架短：后台权限更敏感
+
+
+def admin_token() -> str:
+    """
+    算出"登录凭证"的值。
+
+    它不是密码本身，而是密码的 HMAC 摘要：
+      - 浏览器里的 Cookie 拿不到明文密码，日志泄漏也不算漏密码
+      - 光看 Cookie 的值推不出密码（SHA-256 单向）
+      - 改密码后旧 Cookie 自动失效（因为摘要变了），不用手动踢人
+
+    为什么用固定的盐 "mini-admin-session"？
+      同一份密码永远算出同一个值，服务重启后用户不用重新登录。
+    """
+    return hmac.new(
+        ADMIN_PASSWORD.encode("utf-8"),
+        b"mini-admin-session",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def is_admin(request: Request) -> bool:
+    """
+    判断当前请求是不是已登录的管理员。
+
+    注意用 hmac.compare_digest 而不是 ==：
+      普通的 == 比较到第一个不同的字符就返回，攻击者能靠响应时间差
+      一个字符一个字符地猜出正确值（时序攻击 timing attack）。
+      compare_digest 无论对错都花一样的时间。
+    """
+    supplied = request.cookies.get(ADMIN_COOKIE, "")
+    return hmac.compare_digest(supplied, admin_token())
+
+
+def _safe_next(target: str) -> str:
+    """
+    校验登录后要跳转的地址，防止"开放重定向"。
+
+    如果直接把用户传来的 next 拼到跳转里，攻击者可以构造
+      /admin/login?next=https://钓鱼站.com
+    骗管理员登录后被送去一个假页面。所以只认本站 /admin 开头的路径。
+    """
+    if target and target.startswith("/admin") and not target.startswith("//"):
+        return target
+    return "/admin"
+
+
+# ---------------------------------------------------------------------------
 # 创建应用 & 配置模板、静态文件
 # ---------------------------------------------------------------------------
 
@@ -204,6 +272,94 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 # name="static" 是给这个挂载点起的内部名字，模板里可以用 url_for 引用它
 # 效果：访问 /static/style.css → 实际返回 static/style.css 文件内容
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+# ---------------------------------------------------------------------------
+# 后台守卫：一个中间件管住所有 /admin 路由
+# ---------------------------------------------------------------------------
+# 为什么用中间件，而不是给每个路由加 Depends(is_admin)？
+#
+#   依赖注入是"每个路由自己声明我要校验"，好处是精确，坏处是**会漏**：
+#   将来你新加一个 /admin/book/{id}/export 忘了写 Depends，
+#   那条路由就是裸奔的，而且没有任何提示。
+#
+#   中间件是"默认拒绝"：只要路径以 /admin 开头就拦，新加的后台路由自动受保护。
+#   安全设计上这叫 fail-safe default（默认安全），比"记得每个都加"可靠得多。
+#
+# 放行名单只有登录页本身 —— 否则登录页自己也会被拦住，形成死循环。
+@app.middleware("http")
+async def admin_guard(request: Request, call_next):
+    path = request.url.path
+
+    if path.startswith("/admin") and path != "/admin/login":
+        if not is_admin(request):
+            # 记住用户原本想去哪，登录后送他回去（体验细节，但很影响使用感受）。
+            # quote(..., safe="") 把斜杠也编码成 %2F：
+            # 一是让 next 参数整体成为一个值，不会和后面的 & 混淆；
+            # 二是路径里万一出现 # 或 & 也不会破坏 URL 结构。
+            return RedirectResponse(
+                url=f"/admin/login?next={quote(path, safe='')}",
+                status_code=303,
+            )
+
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# 后台登录 / 登出
+# ---------------------------------------------------------------------------
+@app.get("/admin/login")
+def admin_login_form(request: Request):
+    """显示登录表单。已经登录过的话直接送回后台，省一次输入"""
+    if is_admin(request):
+        return RedirectResponse(url="/admin", status_code=303)
+
+    nxt = _safe_next(request.query_params.get("next", "/admin"))
+    return templates.TemplateResponse(
+        request, "admin_login.html", {"next": nxt, "error": None}
+    )
+
+
+@app.post("/admin/login")
+def admin_login(
+    request: Request,
+    password: str = Form(..., min_length=1, max_length=200),
+    next: str = Form("/admin"),
+):
+    """校验口令：对了发凭证，错了留在原页并给出提示"""
+    nxt = _safe_next(next)
+
+    if not hmac.compare_digest(password, ADMIN_PASSWORD):
+        # 401 而不是 403：含义是"你还没证明自己是谁"，正好对应登录失败
+        # 状态码给 401，但页面还是正常渲染登录表单，用户能直接重试
+        return templates.TemplateResponse(
+            request,
+            "admin_login.html",
+            {"next": nxt, "error": "口令不正确，请重新输入"},
+            status_code=401,
+        )
+
+    response = RedirectResponse(url=nxt, status_code=303)
+    # 凭证 Cookie 和书架 Cookie 一样设 httponly，禁止 JS 读取（防 XSS 偷凭证）。
+    # samesite="lax" 顺带缓解 CSRF：别的网站发起的跨站 POST 不会带上这个 Cookie。
+    response.set_cookie(
+        key=ADMIN_COOKIE,
+        value=admin_token(),
+        max_age=ADMIN_COOKIE_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@app.post("/admin/logout")
+def admin_logout():
+    """退出：把凭证 Cookie 删掉，回到前台首页"""
+    response = RedirectResponse(url="/", status_code=303)
+    # delete_cookie 的本质是"写一个过期时间为过去时间的同名 Cookie"，
+    # 浏览器收到就把它清了。路径必须和当初设置时一致，否则删不掉。
+    response.delete_cookie(ADMIN_COOKIE, path="/")
+    return response
 
 
 # ---------------------------------------------------------------------------

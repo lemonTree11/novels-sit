@@ -1,0 +1,45 @@
+{# =====================================================================
+   admin_login.html —— 后台登录页
+
+   后端传入的变量（来自 main.py 的 admin_login_form / admin_login 函数）：
+     next  —— 登录成功后要跳去哪个后台页面（由中间件记下来的）
+     error —— 错误提示文案，第一次打开时是 None
+
+   两个安全细节都体现在这个模板里：
+     1. next 用隐藏字段带回去，但后端会再用 _safe_next() 校验一遍
+        —— 前端传什么都不能信，这是铁律
+     2. 错误提示只显示"口令不正确"，不区分"密码错了"和"用户不存在"
+        —— 本项目只有一个口令，所以无所谓，但多用户系统里
+           区分这两种情况的提示会帮攻击者确认账号是否存在
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}后台登录{% endblock %}
+
+{% block content %}
+<h2>后台登录</h2>
+
+{% if error %}
+    {# 错误提示放在表单上方，用户一眼能看到 #}
+    <p class="form-error">{{ error }}</p>
+{% endif %}
+
+<form method="post" action="/admin/login" class="form form-narrow">
+    {# 把登录后要去的地址藏起来传回去。value 会被 Jinja 自动转义，防止属性注入 #}
+    <input type="hidden" name="next" value="{{ next }}">
+
+    <label>管理口令
+        {# autofocus 让光标一进页面就在输入框里；autocomplete="current-password"
+           允许浏览器的密码管理器帮你填，比禁止自动填充更好用 #}
+        <input type="password" name="password" required maxlength="200"
+               autofocus autocomplete="current-password" placeholder="请输入后台管理口令">
+    </label>
+
+    <button type="submit">登录</button>
+</form>
+
+<p class="hint">
+    口令由服务端的环境变量 <code>ADMIN_PASSWORD</code> 决定，本地默认是 <code>mini-admin-123</code>。
+</p>
+<p><a href="/">← 返回前台首页</a></p>
+{% endblock %}

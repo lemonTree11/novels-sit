@@ -29,8 +29,22 @@
         <a href="/" class="brand">mini读书</a>
         {# 我的书架：存 Cookie，不需要登录 #}
         <a href="/shelf" class="nav-link">我的书架</a>
-        {# 后台入口：站内导航，方便随时新增内容 #}
+        {# 后台入口：站内导航，方便随时新增内容。
+           未登录点进去会被中间件转到登录页，这是正常流程 #}
         <a href="/admin" class="nav-link">后台管理</a>
+
+        {#
+          只有已登录时才显示"退出"按钮。
+          ⚠️ 这里的判断只影响"显不显示"，不负责安全：
+             Cookie 由用户控制，谁都能手动塞一个假的进来让按钮出现。
+             真正的权限校验在 main.py 的 admin_guard 中间件里，
+             模板永远只是"表现层"。
+        #}
+        {% if request.cookies.get("mini_admin") %}
+            <form method="post" action="/admin/logout" class="inline-form nav-logout">
+                <button type="submit" class="link-button">退出后台</button>
+            </form>
+        {% endif %}
     </header>
 
     <main>

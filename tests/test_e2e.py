@@ -37,6 +37,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import models
+import main
 from main import app
 from models import Base, Book, Chapter
 
@@ -158,6 +159,22 @@ def page(browser):
     page.set_default_timeout(5000)
     yield page
     context.close()
+
+
+def admin_login(page, live_server):
+    """
+    辅助函数：在真实浏览器里走一遍完整的登录流程。
+
+    为什么不用 page.context.add_cookies(...) 直接把凭证塞进去？
+      那样既绕过了登录页，也绕过了"表单提交 + 303 跳转"这条链路，
+      一旦登录页坏了（比如表单 action 写错），后台用例会照样"通过"。
+      走真流程虽然慢一点，但测到的是用户真正会经历的东西。
+    """
+    page.goto(f"{live_server}/admin/login")
+    page.get_by_label("管理口令").fill(main.ADMIN_PASSWORD)
+    page.get_by_role("button", name="登录").click()
+    # 登录成功后应该已经在后台首页
+    expect(page).to_have_url(re.compile(r"/admin$"))
 
 
 # ===========================================================================
@@ -322,6 +339,7 @@ def test_admin_edit_book_title(page, live_server):
     一旦有人把它改回默认编码，纯文字字段也会一起提交失败，
     接口用例（TestClient）不一定能暴露这种编码问题，真浏览器可以。
     """
+    admin_login(page, live_server)   # 后台现在有口令保护，先登录
     page.goto(f"{live_server}/admin/book/1/edit")
 
     # 输入框要预填当前值，这也是"编辑"和"新增"的关键区别
@@ -354,6 +372,7 @@ def test_admin_delete_book_needs_dialog_accept(page, live_server):
        上一条用例把书名改掉了，这条如果按旧书名去找就会找不到。
        每条用例自己造数据、自己清理，才能互不影响 —— 这是测试隔离的基本原则。
     """
+    admin_login(page, live_server)   # 后台现在有口令保护，先登录
     page.goto(f"{live_server}/admin")
 
     # 先造一本专门用来删的书
@@ -370,3 +389,58 @@ def test_admin_delete_book_needs_dialog_accept(page, live_server):
 
     # 删除后列表里不该再有这本书
     expect(page.get_by_text("待删除的书")).to_have_count(0)
+
+
+# ===========================================================================
+# 六、后台口令保护（真浏览器里验证）
+# ===========================================================================
+def test_admin_redirects_stranger_to_login(page, live_server):
+    """
+    陌生人直接敲 /admin，应该被送到登录页，而不是看到后台。
+
+    接口用例只能证明"服务器返回了 303"，
+    这里证明的是"浏览器真的跟着跳过去，用户真的看到登录框"。
+    """
+    page.goto(f"{live_server}/admin")
+
+    expect(page).to_have_url(re.compile(r"/admin/login"))
+    expect(page.get_by_role("heading", name="后台登录")).to_be_visible()
+    # 后台的东西一个都不该露出来
+    expect(page.get_by_text("新增书籍")).to_have_count(0)
+
+
+def test_admin_wrong_password_shows_error(page, live_server):
+    """口令输错：留在登录页，看到明确提示，而不是白屏或 500"""
+    page.goto(f"{live_server}/admin/login")
+
+    page.get_by_label("管理口令").fill("definitely-wrong")
+    page.get_by_role("button", name="登录").click()
+
+    expect(page.get_by_text("口令不正确")).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/admin/login"))
+
+    # 输错之后密码框应该还能继续输入（没被禁用或清空到不可用）
+    page.get_by_label("管理口令").fill(main.ADMIN_PASSWORD)
+    page.get_by_role("button", name="登录").click()
+    expect(page).to_have_url(re.compile(r"/admin$"))
+
+
+def test_admin_logout_in_browser(page, live_server):
+    """
+    登录 → 点"退出后台" → 再进后台又被拦。
+
+    这条是 test_logout_clears_cookie 的"真浏览器版"：
+    接口用例只能断言服务端下发了 Max-Age=0 的 Set-Cookie，
+    但"浏览器到底有没有按指令把 Cookie 删掉"只有真浏览器能证明。
+    """
+    admin_login(page, live_server)
+
+    # 登录后页头出现"退出后台"按钮
+    page.get_by_role("button", name="退出后台").click()
+
+    # 退出后回到前台首页
+    expect(page).to_have_url(re.compile(r":\d+/$"))
+
+    # 再想进后台，又被送回登录页 —— 说明 Cookie 真的被浏览器删了
+    page.goto(f"{live_server}/admin")
+    expect(page).to_have_url(re.compile(r"/admin/login"))

@@ -8,6 +8,10 @@ pytest 会自动加载这个文件，里面的 fixture 可以被 tests 目录下
 1. 测试数据从哪来 —— 用一份"内存数据库"，不碰你真实的 novel.db
 2. 测试怎么发请求 —— 用 FastAPI 官方测试客户端 TestClient，不用真的启动 8000 端口
 
+关于后台鉴权：
+   client       —— 已登录管理员（自动带凭证 Cookie），大部分用例用它
+   client_anon  —— 未登录的陌生人，用来验证"没登录进不去后台"
+
 核心技巧：依赖覆盖（dependency_overrides）
    main.py 里每个路由都写了 db: Session = Depends(get_db)，
    正常情况下 get_db 会连真实数据库。
@@ -24,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 import models
 from main import app
 from models import Base, Book, Chapter
+import main
 
 
 @pytest.fixture()
@@ -77,18 +82,13 @@ def db_session_factory():
 
 
 @pytest.fixture()
-def client(db_session_factory):
+def _client_factory(db_session_factory):
     """
-    返回一个能发请求的测试客户端。
+    内部夹具：返回"创建测试客户端"的函数，供下面两个 client 复用。
 
-    每条用例都拿一个新的 client，配合上面每条用例一套新数据库，
-    保证用例之间完全隔离。
-
-    流程：
-    1. 定义一个 override_get_db，从内存数据库拿会话
-    2. 用 app.dependency_overrides 把原来的 get_db 顶掉
-    3. yield TestClient(app) —— with 语句会自动触发应用的启动/关闭事件
-    4. 用例跑完后清空覆盖，避免影响其他测试
+    为什么抽出这一层？
+      带登录凭证的 client 和未登录的 client 除了一个 Cookie 之外完全一样，
+      复制两份代码将来改一处忘一处。抽成工厂，两边都调用它。
     """
 
     def override_get_db():
@@ -102,8 +102,41 @@ def client(db_session_factory):
     # 因为 main.py 里 Depends(get_db) 用的就是它
     app.dependency_overrides[models.get_db] = override_get_db
 
-    with TestClient(app) as test_client:
+    def make(as_admin: bool = True):
+        test_client = TestClient(app)
+        if as_admin:
+            # 直接塞一个合法的管理员凭证 Cookie，跳过"输密码"这一步。
+            # 这样既有的 41 条后台用例一行都不用改，
+            # 而"登录流程本身"由 test_admin_auth.py 单独覆盖。
+            test_client.cookies.set(main.ADMIN_COOKIE, main.admin_token())
+        return test_client
+
+    yield make
+
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def client(_client_factory):
+    """
+    已登录管理员的测试客户端 —— 大多数用例用这个。
+
+    它带的 Cookie 等价于"管理员刚刚输对了口令"。
+    如果你要测"没登录会被拦住"，请用 client_anon。
+    """
+    test_client = _client_factory(as_admin=True)
+    with test_client:
         yield test_client
 
-    # 清理：恢复成真实数据库，避免污染其他测试或后续操作
-    app.dependency_overrides.clear()
+
+@pytest.fixture()
+def client_anon(_client_factory):
+    """
+    未登录的测试客户端（没有任何凭证 Cookie）。
+
+    后台加了鉴权之后，必须有这样一个"陌生人视角"的客户端，
+    才能验证"未登录 → 被拦到登录页"这条路径。
+    """
+    test_client = _client_factory(as_admin=False)
+    with test_client:
+        yield test_client

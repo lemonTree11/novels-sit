@@ -448,3 +448,29 @@ button.link-button.danger {
     color: #d92d20;
 }
 
+/* ---------- 后台登录页 ---------- */
+/* 登录表单不需要铺满整行，窄一点更聚焦 */
+.form-narrow {
+    max-width: 360px;
+}
+
+/* 登录失败的提示：红字 + 浅红底，比纯红字更容易被注意到 */
+.form-error {
+    max-width: 360px;
+    padding: 8px 12px;
+    font-size: 15px;
+    color: #b42318;
+    background: #fef3f2;
+    border: 1px solid #fda29b;
+    border-radius: 6px;
+}
+
+/* 页头的"退出后台"按钮：跟导航链接同一行、同一个视觉层级 */
+.nav-logout {
+    margin-left: 16px;
+}
+
+.nav-logout button.link-button {
+    font-size: 15px;
+}
+
