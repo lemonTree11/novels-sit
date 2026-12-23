@@ -205,6 +205,7 @@ sudo systemctl reload nginx
 | `nginx -t` 报 `bind() to 0.0.0.0:80 failed (13: Permission denied)` | 环境禁止绑定 80（容器沙箱常见） | 换端口：`NGINX_PORT=8001 bash deploy/deploy.sh` |
 | `bash deploy/deploy.sh` 报 `$'\r': command not found` | 文件被 Windows 转成 CRLF | 仓库已有 `.gitattributes` 强制 LF；本地可用 `dos2unix` 修 |
 | 脚本第一步就退出，`E: Package 'python3-venv' has no installation candidate` | apt 源不可达（内网/沙箱/没换镜像），但 nginx、venv 其实早已装好 | 脚本已改成"缺什么才装什么"：依赖齐全时直接跳过 apt；真缺包时先手动装好再跑 |
+| 明明自己的 `python3` 能建 venv，脚本却报缺 `python3-venv` | **`sudo` 会重置 PATH**，脚本里的 `python3` 变成 `/usr/bin/python3`（可能 3.10 且没装 venv），不是你自己终端里的那个 | 脚本已改为按绝对路径探测能 `import ensurepip` 的解释器；也可显式指定 `sudo PYTHON_BIN=/usr/bin/python3.12 bash deploy/deploy.sh` |
 
 ---
 

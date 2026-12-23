@@ -20,6 +20,7 @@
 #   NGINX_PORT      Nginx 监听端口（默认 80；沙箱环境禁绑 80 时改 8001）
 #   APP_PORT        应用监听端口（默认 8000，只监听 127.0.0.1）
 #   REPO_URL        代码仓库地址（当前目录没有 main.py 时才 clone）
+#   PYTHON_BIN      Python 解释器绝对路径（默认自动探测；探测不到时手动指定）
 # ============================================================
 set -euo pipefail   # 任一命令失败就停；用到未定义变量就报错；管道错误也传出来
 
@@ -56,17 +57,52 @@ need_pkgs=()
 command -v nginx > /dev/null || need_pkgs+=(nginx)
 command -v git   > /dev/null || need_pkgs+=(git)
 command -v curl  > /dev/null || need_pkgs+=(curl)
-python3 -c "import ensurepip" 2>/dev/null || need_pkgs+=(python3-venv)   # venv 靠 ensurepip 建
 
-if [ ${#need_pkgs[@]} -eq 0 ]; then
-    echo "  nginx / git / curl / python3-venv 均已具备，跳过 apt"
+# ---- 挑一个"能建虚拟环境"的 Python ----
+# 大坑：sudo 会重置 PATH。你在自己终端里 python3 是 3.12，
+# 脚本里 sudo 之后就变成系统的 /usr/bin/python3（可能 3.10 且没装 python3-venv），
+# 于是"明明能建 venv 的机器"却报 Package 'python3-venv' has no installation candidate。
+# 所以这里不裸用 python3，而是按绝对路径逐个探测，找一个真的能 import ensurepip 的。
+pick_python() {
+    local cand
+    for cand in ${PYTHON_BIN:-} \
+                "$(command -v python3 2>/dev/null || true)" \
+                /usr/bin/python3 /usr/local/bin/python3 \
+                /opt/python3.13/bin/python3 /opt/python3.12/bin/python3 /opt/python3.11/bin/python3; do
+        [ -n "$cand" ] && [ -x "$cand" ] || continue
+        if "$cand" -c "import ensurepip" > /dev/null 2>&1; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! PYTHON_BIN="$(pick_python)"; then
+    echo "  没找到能建虚拟环境的 Python，尝试安装 python3-venv ..."
+    need_pkgs+=(python3-venv)
 else
+    echo "  Python: $PYTHON_BIN ($("$PYTHON_BIN" -V 2>&1))"
+fi
+
+# 装缺的包；依赖都齐全就完全跳过 apt（apt 源不可达的环境也能部署）
+if [ ${#need_pkgs[@]} -gt 0 ]; then
     echo "  缺少并准备安装：${need_pkgs[*]}"
     apt-get update -qq || echo "  警告：apt 源部分不可达，尝试继续（已装的包不受影响）"
     if ! apt-get install -y -qq "${need_pkgs[@]}" > /dev/null; then
         echo "  !! 依赖安装失败，请先手动装好后再跑：apt-get install -y ${need_pkgs[*]}"
+        echo "     或用 PYTHON_BIN=/绝对路径/python3 指定解释器"
         exit 1
     fi
+    # 装完再探一次
+    if ! PYTHON_BIN="$(pick_python)"; then
+        echo "  !! 仍然没有可用的 Python（需要带 ensurepip）"
+        echo "     请手动安装 python3-venv，或 sudo PYTHON_BIN=/usr/bin/python3.12 bash deploy/deploy.sh"
+        exit 1
+    fi
+    echo "  使用 Python: $PYTHON_BIN ($("$PYTHON_BIN" -V 2>&1))"
+else
+    echo "  nginx / git / curl / Python 均已具备，跳过 apt"
 fi
 
 # ---------- 3. 代码 ----------
@@ -83,7 +119,8 @@ cd "$APP_DIR"
 # ---------- 4. Python 依赖 ----------
 echo "[3/6] 创建虚拟环境并安装依赖 ..."
 if [ ! -x "$APP_DIR/.venv/bin/python" ]; then
-    python3 -m venv .venv
+    # 用前面探测到的解释器，而不是裸 python3（sudo 下会指向别的版本）
+    "$PYTHON_BIN" -m venv .venv
 fi
 "$APP_DIR/.venv/bin/pip" install --quiet --upgrade pip
 "$APP_DIR/.venv/bin/pip" install --quiet -r requirements.txt
