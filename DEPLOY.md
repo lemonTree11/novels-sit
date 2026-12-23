@@ -241,6 +241,12 @@ sudo systemctl reload nginx
 | 未登录访问 `/admin/book/new` | 303 → `/admin/login?next=%2Fadmin%2Fbook%2Fnew` |
 | 守护测试 | `kill -9` → 1 秒内拉起新 PID → 3 秒后 RUNNING → 首页仍 200 |
 
+> **注意两个真实细节**：
+> 1. 崩溃后到拉起前的那 1 秒里，Nginx 会返回 **502**（后端确实没了），这是单进程部署的固有窗口。
+>    要求"零中断"就得跑多实例（Gunicorn 多 worker / 多端口 + upstream 负载均衡），这是阶段 14 的内容。
+> 2. `supervisorctl` 若要手动敲，得加 `sudo` —— socket 文件属主是 root：
+>    `sudo supervisorctl -c deploy/supervisord.runtime.conf status`
+
 **踩到并解决的两个坑：**
 
 1. **`pkill -f "uvicorn main:app"` 把自己杀了**

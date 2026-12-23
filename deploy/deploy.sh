@@ -24,6 +24,9 @@
 # ============================================================
 set -euo pipefail   # 任一命令失败就停；用到未定义变量就报错；管道错误也传出来
 
+# sudo 下 TERM 可能是 unknown，个别子命令会刷 "No entry for terminal type" 噪音
+export TERM="${TERM:-dumb}"
+
 # ---------- 1. 参数与前置检查 ----------
 APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-MiniReader@2026}"
