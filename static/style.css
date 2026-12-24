@@ -517,3 +517,104 @@ html[data-reader-theme="dark"] .nav-user {
     margin-left: 4px;
 }
 
+
+/* ---------- 继续阅读卡片 + 进度条（阶段 18 新增） ---------- */
+/* 首页顶部那张"上次读到哪"的卡片：复用书架的"封面 + 文字"横排布局 */
+.resume-card {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    padding: 14px;
+    margin-bottom: 20px;
+    background: #f6f8ff;              /* 淡蓝底，一眼能和下面的普通列表区分开 */
+    border: 1px solid #dbe4ff;
+    border-radius: 8px;
+}
+
+/* "继续阅读"四个字做成小标签，而不是主标题 —— 主角应该是书名 */
+.resume-label {
+    margin: 0;
+    font-size: 13px;
+    letter-spacing: 1px;
+    color: #2563eb;
+}
+
+.resume-meta {
+    flex: 1;                          /* 占满封面之外的剩余宽度 */
+    min-width: 0;                     /* 配合 flex 防止长标题把卡片撑破 */
+}
+
+.resume-meta h3 {
+    margin: 4px 0 6px;
+}
+
+.resume-chapter {
+    margin: 0 0 8px;
+    font-size: 15px;
+}
+
+/* "第 3 / 8 章 · 38%" 这类补充信息：比正文小一号、颜色淡一点 */
+.resume-count {
+    font-size: 14px;
+    color: #666;
+}
+
+/* 进度条外框：高度固定，宽度由父容器决定 */
+.progress-bar {
+    height: 6px;
+    margin-bottom: 10px;
+    overflow: hidden;                 /* 让内部色条被圆角裁掉 */
+    background: #e5e7eb;
+    border-radius: 3px;
+}
+
+/* 进度条内条：宽度由内联 style="width: 38%" 决定 */
+.progress-bar > span {
+    display: block;
+    height: 100%;
+    background: #2563eb;
+    border-radius: 3px;
+}
+
+/* "接着读 →" / "继续阅读 →" 按钮：做得像按钮，但本质是链接 */
+.btn-continue {
+    display: inline-block;
+    padding: 6px 14px;
+    font-size: 15px;
+    color: #fff;
+    background: #2563eb;
+    border-radius: 4px;
+    text-decoration: none;
+}
+
+.btn-continue:hover {
+    background: #1d4ed8;
+}
+
+/* 书架上按钮和"移出书架"那一行之间的间距 */
+.shelf-actions {
+    margin: 6px 0;
+}
+
+/* 深色主题下这些浅色底会晃眼，单独换一套 */
+html[data-reader-theme="dark"] .resume-card {
+    background: #23262e;
+    border-color: #3a4050;
+}
+
+html[data-reader-theme="dark"] .resume-label {
+    color: #7ea2ff;
+}
+
+html[data-reader-theme="dark"] .resume-count {
+    color: #9a9a9a;
+}
+
+html[data-reader-theme="dark"] .progress-bar {
+    background: #3a3a3a;
+}
+
+html[data-reader-theme="dark"] .progress-bar > span,
+html[data-reader-theme="dark"] .btn-continue {
+    background: #3b6fd4;
+}

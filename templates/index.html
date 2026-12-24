@@ -1,5 +1,5 @@
 {# =====================================================================
-   index.html —— 首页：书籍列表（支持搜索 + 分页）
+   index.html —— 首页：书籍列表（支持搜索 + 分页）+ 继续阅读卡片
 
    后端传入的变量（来自 main.py 的 index 函数）：
      books       —— 当前页的 Book 对象列表（最多 PAGE_SIZE 条）
@@ -7,6 +7,10 @@
      current     —— 当前页码
      total_pages —— 总页数
      total       —— 命中的总条数
+     resume      —— 阶段 18：继续阅读卡片，两种取值
+                      None（没有阅读记录 / 正在搜索 / 数据已失效）
+                      或者一个字典：book / chapter_id / chapter_title /
+                                    index / total / percent
 
    注意：这个页面同时承担"展示"和"搜索表单"两个职责，
    搜索表单用 GET 提交到本页，输入框名字必须叫 q，才能被后端接住。
@@ -38,6 +42,34 @@
 {# 搜索结果提示：有关键字时才显示 #}
 {% if keyword %}
     <p class="hint">搜索「{{ keyword }}」，共找到 {{ total }} 本</p>
+{% endif %}
+
+{#
+  ------------------- 阶段 18：继续阅读卡片 -------------------
+  resume 为 None 时整块不渲染（没读过书的人看不到这片区域，首页保持干净）。
+  注意这里的 resume.xxx 写法：resume 是字典，Jinja2 的"点"会先找属性、
+  找不到再找键名，所以 resume.book 等价于 resume["book"]。
+#}
+{% if resume %}
+<div class="resume-card">
+    <a href="/book/{{ resume.book.id }}" class="book-cover-link" tabindex="-1">
+        {{ cover_img(resume.book) }}
+    </a>
+    <div class="resume-meta">
+        <p class="resume-label">继续阅读</p>
+        <h3><a href="/book/{{ resume.book.id }}">{{ resume.book.title }}</a></h3>
+        <p class="resume-chapter">
+            上次读到
+            <a href="/read/{{ resume.chapter_id }}">{{ resume.chapter_title }}</a>
+            <span class="resume-count">（第 {{ resume.index }} / {{ resume.total }} 章 · {{ resume.percent }}%）</span>
+        </p>
+        {# 进度条：宽度直接由后端算好的 percent 决定，
+           宽度写成内联 style，是因为这个值每个用户都不一样，
+           放进 CSS 文件反而要按百分比生成 N 条规则（没必要） #}
+        <div class="progress-bar"><span style="width: {{ resume.percent }}%"></span></div>
+        <a class="btn-continue" href="/read/{{ resume.chapter_id }}">接着读 →</a>
+    </div>
+</div>
 {% endif %}
 
 <h2>书籍列表</h2>

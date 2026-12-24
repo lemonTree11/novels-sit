@@ -1487,6 +1487,29 @@ def index(
     # 去掉首尾空格，避免用户只输入空格也触发搜索
     keyword = q.strip()
 
+    # 先认人（阶段 18）：首页要显示"继续阅读"，得知道这个人读到哪了。
+    # 这里取一次、最后传给 render，避免下面再查一遍库。
+    user = get_current_user(request, db)
+
+    # ------------------------------------------------------------------
+    # 阶段 18：继续阅读卡片
+    # 只在"没在搜索"时显示 —— 搜索是带着明确目的来的，
+    # 这时候在顶部塞一张"你上次读的书"，属于打扰。
+    # ------------------------------------------------------------------
+    resume = None
+    if not keyword:
+        pair = recent_reading(request, db, user)
+        if pair is not None:
+            book_id, chapter_id = pair
+            book = db.get(Book, book_id)
+            # 一个 info 只算一本书，所以这里传单元素字典；
+            # 复用 progress_infos 是为了让"百分比"只有一套算法，
+            # 首页和书架不会算出两个不一样的结果。
+            info = progress_infos(db, {book_id: chapter_id}).get(book_id)
+            # 书被删了、或者进度指向的章节已不属于这本书（脏数据）→ 干脆不显示
+            if book is not None and info is not None:
+                resume = {"book": book, **info}
+
     # 先构造一个"基础查询"，后面按需往上加条件
     query = db.query(Book)
 
@@ -1539,8 +1562,9 @@ def index(
             "current": current,        # 当前页码
             "total_pages": total_pages,
             "total": total,            # 命中总条数
+            "resume": resume,          # 阶段 18：继续阅读卡片的数据（可能为 None）
         },
-        user=get_current_user(request, db),
+        user=user,
     )
 
 
@@ -1716,6 +1740,12 @@ def record_progress(
     """
     if user is None:
         progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+        # 阶段 18 的一个小细节：先删再插。
+        # 字典里"给已有的 key 赋新值"不会改变它的位置，
+        # 所以"读完 A 再读 B 又回 A"时，A 仍排在 B 前面，
+        # 首页的"继续阅读"就会跳去 B（其实是最近在读的那本）。
+        # pop 掉再重新插入，等于把这个键移到末尾 —— 顺序就代表"最近读的"。
+        progress.pop(book_id, None)
         progress[book_id] = chapter_id
         _set_cookie(
             response,
@@ -1740,6 +1770,108 @@ def record_progress(
     else:
         row.chapter_id = chapter_id   # updated_at 由模型里的 onupdate 自动刷新
     db.commit()
+
+
+# ---------------------------------------------------------------------------
+# 阶段 18：继续阅读 —— "最近在读哪本" 与 "读到第几章 / 共几章"
+# ---------------------------------------------------------------------------
+
+
+def recent_reading(
+    request: Request, db: Session, user: User | None
+) -> tuple[int, int] | None:
+    """
+    找"最近在读的那本书"，返回 (书id, 章节id)；一条阅读记录都没有则返回 None。
+
+    两种身份两条路，和书架、进度一样是"双轨"：
+
+    登录用户：查 reading_progress 表，按 updated_at 倒序取第一条。
+        这张表上有唯一约束 (user_id, book_id) —— 一个用户一本书只有一行，
+        每读一个新章节是把 chapter_id UPDATE 掉，所以 updated_at
+        天然就是"这本书最后一次阅读的时间"，不需要额外记日志。
+        兜底再按 id 倒序，是为了 updated_at 精确到秒、同一秒读两本时也有确定结果。
+
+    游客：取 Cookie 里的最后一项。
+        mini_progress 的格式是 "1-2.3-5"，解析出来是一个普通字典，
+        Python 3.7 起字典保持插入顺序；而 record_progress 每次写入都是
+        "先删再插"，所以最后一项恰好就是最近读的那本（见那个函数里的注释）。
+    """
+    if user is None:
+        pairs = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+        if not pairs:
+            return None
+        return list(pairs.items())[-1]
+
+    row = (
+        db.query(ReadingProgress)
+        .filter(ReadingProgress.user_id == user.id)
+        .order_by(ReadingProgress.updated_at.desc(), ReadingProgress.id.desc())
+        .first()
+    )
+    if row is None:
+        return None
+    return row.book_id, row.chapter_id
+
+
+def progress_infos(db: Session, pairs: dict[int, int]) -> dict[int, dict]:
+    """
+    把 {书id: 章节id} 换算成"带位置信息的进度"：
+
+        {书id: {"chapter_id": 12, "chapter_title": "第三章 …",
+                "index": 3, "total": 8, "percent": 38}}
+
+    为什么同时给 index / total / percent？
+      index/total 用来在页面上写"3 / 8 章"，给人一种整体的量感；
+      percent 是给进度条宽度用的（style="width: 38%"）。
+      三个值都能互相算出来，但让模板里做除法最容易出错（除以 0、四舍五入、
+      浮点数显示成 12.333333%），所以统一在 Python 里算一次。
+
+    为什么只查三列、不查整行？
+      正文 content 可能几十 KB，为了算一个百分比把全站正文读进内存太浪费。
+      这就是"只取需要的列"（相当于 SQL 里写 SELECT id, book_id, title）。
+
+    为什么要"先批量查完再在内存里分组"？
+      如果在循环里对每本书查一次章节，20 本书就是 21 次查询，这叫 N+1 查询问题。
+      一次 WHERE book_id IN (...) 拿回来再自己分组，只需要 1 次。
+
+    排序口径必须和详情页、阅读页一致（都按 sort 升序），
+    否则会出现"阅读页还有下一章、按百分比却已经 100%"这种自相矛盾。
+    额外用 id 做次序兜底：sort 相同的章节至少顺序是确定的。
+    """
+    if not pairs:
+        return {}
+
+    rows = (
+        db.query(Chapter.id, Chapter.book_id, Chapter.title)
+        .filter(Chapter.book_id.in_(list(pairs.keys())))
+        .order_by(Chapter.book_id, Chapter.sort, Chapter.id)
+        .all()
+    )
+
+    grouped: dict[int, list] = {}
+    for row in rows:
+        grouped.setdefault(row.book_id, []).append(row)
+
+    infos: dict[int, dict] = {}
+    for book_id, chapters in grouped.items():
+        current = pairs.get(book_id)
+        total = len(chapters)
+        for index, chapter in enumerate(chapters, start=1):
+            if chapter.id != current:
+                continue
+            infos[book_id] = {
+                "chapter_id": chapter.id,
+                "chapter_title": chapter.title,
+                "index": index,
+                "total": total,
+                # 第 1 章算 1/8 = 13%，不是 0% —— 一开读进度条就该有点东西，
+                # 全是 0 会让人怀疑"是不是没记上"
+                "percent": round(index * 100 / total),
+            }
+            break   # 已经找到当前章节，不用再往后扫
+        # 扫完都没匹配上 = 这个 chapter_id 不属于这本书（章节被删或数据错乱），
+        # infos 里就不放它，调用方按"没有进度"处理即可。
+    return infos
 
 
 @app.post("/shelf/{book_id}")
@@ -1818,22 +1950,21 @@ def shelf(request: Request, db: Session = Depends(get_db)):
         books = db.query(Book).filter(Book.id.in_(ids)).all()
         by_id = {b.id: b for b in books}
 
+        # 阶段 18：一次性把"每本书读到第几章、共几章、百分比"全算出来。
+        # 只把确实有进度的书传进去（progress 里可能有本书已被删掉的残留记录）。
+        infos = progress_infos(
+            db, {book_id: progress[book_id] for book_id in ids if book_id in progress}
+        )
+
         for book_id in ids:
             book = by_id.get(book_id)
             if book is None:
                 continue  # 书已被删除，但收藏记录还在，直接跳过，不报错
 
-            # 找这本书上次读到的章节，并校验它确实属于这本书
-            # （避免书被换成别的章节 id 后跳错地方，
-            #  也避免 reading_progress 里残留的脏章节 id 把页面带歪）
-            chapter = None
-            chapter_id = progress.get(book_id)
-            if chapter_id:
-                candidate = db.get(Chapter, chapter_id)
-                if candidate is not None and candidate.book_id == book_id:
-                    chapter = candidate
-
-            entries.append({"book": book, "chapter": chapter})
+            # info 可能是 None，两种原因：从没读过、或者进度指向的章节
+            # 已经不属于这本书（章节被后台删掉、换了书 id 等脏数据）。
+            # 这两种情况在页面上都显示"还没开始读"，不会报错。
+            entries.append({"book": book, "info": infos.get(book_id)})
 
     return render(
         request,

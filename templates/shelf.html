@@ -2,7 +2,10 @@
    shelf.html —— 我的书架
 
    后端传入的变量（来自 main.py 的 shelf 函数）：
-     entries —— 列表，每一项是 {"book": Book 对象, "chapter": 上次读到的章节或 None}
+     entries —— 列表，每一项是 {"book": Book 对象, "info": 进度信息或 None}
+                info 的字段（阶段 18 由 progress_infos 算出来）：
+                  chapter_id / chapter_title / index / total / percent
+                为 None 有两种情况：从没读过，或者进度指向的章节已失效
      count   —— 收藏的书籍数量
 
    说明：
@@ -38,10 +41,19 @@
                 <h3><a href="/book/{{ item.book.id }}">{{ item.book.title }}</a></h3>
                 <p class="shelf-author">作者：{{ item.book.author or "—" }}</p>
 
-                {% if item.chapter %}
-                    {# 有阅读记录：直接给出"继续阅读"的链接，省去用户重新找章节 #}
+                {% if item.info %}
+                    {#
+                      有阅读记录：给出"继续阅读"入口 + 进度条。
+                      百分比和"第几 / 共几章"都是后端算好的，
+                      模板只负责显示，不做任何除法。
+                    #}
                     <p class="shelf-progress">
-                        上次读到：<a href="/read/{{ item.chapter.id }}">{{ item.chapter.title }}</a>
+                        上次读到：<a href="/read/{{ item.info.chapter_id }}">{{ item.info.chapter_title }}</a>
+                        <span class="resume-count">（第 {{ item.info.index }} / {{ item.info.total }} 章 · {{ item.info.percent }}%）</span>
+                    </p>
+                    <div class="progress-bar"><span style="width: {{ item.info.percent }}%"></span></div>
+                    <p class="shelf-actions">
+                        <a class="btn-continue" href="/read/{{ item.info.chapter_id }}">继续阅读 →</a>
                     </p>
                 {% else %}
                     {# 收藏了但还没读过 #}
