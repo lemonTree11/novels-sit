@@ -326,6 +326,19 @@ environment=ADMIN_PASSWORD="...",SECRET_KEY="...",SMTP_HOST="smtp.example.com",S
 
 改完 `sudo supervisorctl -c deploy/supervisord.runtime.conf restart novels-site`，然后自己走一次找回流程确认能收到。
 
+> **改 `environment` 那行必须 `reread` + `update`，只 `restart` 不生效**：
+> supervisord 在内存里缓存的是它启动时读到的配置，`restart` 只是"停进程 + 起进程"，
+> 新环境变量传不进去（现象是"我明明改了口令，旧口令还能登"）。正确顺序：
+>
+> ```bash
+> sudo supervisorctl -c deploy/supervisord.runtime.conf reread   # 重读配置文件，报 novels-site: changed
+> sudo supervisorctl -c deploy/supervisord.runtime.conf update   # 应用到该 program
+> sudo supervisorctl -c deploy/supervisord.runtime.conf restart novels-site
+> ```
+>
+> 验证别只看"进程 RUNNING"，要看进程真拿到了什么：
+> `sudo cat /proc/$(sudo supervisorctl -c deploy/supervisord.runtime.conf pid novels-site)/environ | tr '\0' '\n' | grep ADMIN_PASSWORD`
+
 > 常见坑：企业邮箱（QQ/163）用的是**授权码**不是登录密码；587 端口走 STARTTLS，465 是 SSL，本项目只实现了 587。
 
 ### 绝对不要做的事
