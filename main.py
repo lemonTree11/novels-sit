@@ -248,7 +248,7 @@ def delete_cover_file(cover: str | None) -> None:
 #   ⚠️ 那个默认密码必须当成"公开的"：它写在代码里，谁看仓库都知道。
 #   部署到公网前一定要改，学习文档里有说明。
 
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "mini-admin-123")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "miniadmin123")
 ADMIN_COOKIE = "mini_admin"          # 登录凭证 Cookie 的名字
 ADMIN_COOKIE_MAX_AGE = 60 * 60 * 8   # 8 小时，比书架短：后台权限更敏感
 

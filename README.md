@@ -45,11 +45,19 @@ python main.py             # 启动服务
 
 ### 后台口令
 
-后台默认口令是 `mini-admin-123`（写在 `main.py` 里，仅用于本地开发）。**部署到公网前必须用环境变量覆盖**：
+后台默认口令是 `miniadmin123`（写在 `main.py` 里，本地开发用）。**部署到公网前必须用环境变量覆盖**：
 
 ```powershell
 $env:ADMIN_PASSWORD = "换成一个足够长的口令"
 python main.py
+```
+
+### 读者账号（本地测试用）
+
+本地库默认没有账号，跑一次就能建出测试账号 `admin` / `admin123`（已存在则把密码重置成它）：
+
+```powershell
+python create_user.py admin admin123
 ```
 
 ### 会话密钥（读者账号）

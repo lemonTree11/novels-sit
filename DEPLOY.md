@@ -86,7 +86,7 @@ sudo bash deploy/deploy.sh
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `APP_DIR` | 脚本上一级目录 | 项目路径 |
-| `ADMIN_PASSWORD` | `MiniReader@2026` | 后台口令，**上线必须改** |
+| `ADMIN_PASSWORD` | `miniadmin123` | 后台口令，**上线必须改** |
 | `SECRET_KEY` | `mini-dev-secret-change-me` | 读者会话 Cookie 的签名密钥，**上线必须改**（泄漏等于谁都能冒充登录用户） |
 
 > `SECRET_KEY` 的处理方式：脚本优先用你传进来的值；没传就读取 `deploy/.secret_key`；
@@ -220,7 +220,7 @@ sudo systemctl reload nginx
 
 ## 七、上线前必须改的 4 件事
 
-1. **后台口令**：`ADMIN_PASSWORD` 换成强口令，别用代码里的默认值 `mini-admin-123`
+1. **后台口令**：`ADMIN_PASSWORD` 换成强口令，别用代码里的默认值 `miniadmin123`
    ```bash
    sudo ADMIN_PASSWORD='新口令' bash deploy/deploy.sh
    ```

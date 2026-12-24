@@ -16,7 +16,7 @@
 #
 # 可覆盖的变量（都有默认值）：
 #   APP_DIR         项目目录（默认：本脚本的上一级目录）
-#   ADMIN_PASSWORD  后台口令（默认：MiniReader@2026 —— 上线务必改掉）
+#   ADMIN_PASSWORD  后台口令（默认：miniadmin123 —— 上线务必改掉）
 #   SECRET_KEY      读者会话 Cookie 的签名密钥（默认：自动生成并存到 deploy/.secret_key，
 #                   之后每次部署复用同一把，不会把已登录用户踢下线）
 #   NGINX_PORT      Nginx 监听端口（默认 80；沙箱环境禁绑 80 时改 8001）
@@ -31,7 +31,7 @@ export TERM="${TERM:-dumb}"
 
 # ---------- 1. 参数与前置检查 ----------
 APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-MiniReader@2026}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-miniadmin123}"
 NGINX_PORT="${NGINX_PORT:-80}"
 APP_PORT="${APP_PORT:-8000}"
 REPO_URL="${REPO_URL:-https://github.com/lemonTree11/novels-sit.git}"
@@ -174,7 +174,7 @@ if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then
     sed -e "s#__APP_DIR__#$APP_DIR#g" \
         -e "s#User=www-data#User=$APP_USER#" \
         -e "s#Group=www-data#Group=$(id -gn "$APP_USER")#" \
-        -e "s#ADMIN_PASSWORD=MiniReader@2026#ADMIN_PASSWORD=$ADMIN_PASSWORD#" \
+        -e "s#ADMIN_PASSWORD=miniadmin123#ADMIN_PASSWORD=$ADMIN_PASSWORD#" \
         -e "s#SECRET_KEY=__SECRET_KEY__#SECRET_KEY=$SECRET_KEY#" \
         deploy/novels-site.service > /etc/systemd/system/novels-site.service
     systemctl daemon-reload
@@ -192,7 +192,7 @@ else
         fi
     fi
     sed -e "s#__APP_DIR__#$APP_DIR#g" \
-        -e "s#MiniReader@2026#$ADMIN_PASSWORD#" \
+        -e "s#miniadmin123#$ADMIN_PASSWORD#" \
         -e "s#__SECRET_KEY__#$SECRET_KEY#" \
         deploy/supervisord.conf > deploy/supervisord.runtime.conf
     # 已有实例则重载，没有则启动
@@ -235,7 +235,7 @@ echo " 书籍详情页      : HTTP $CODE   (期望 200)"
 echo
 echo " 访问地址：http://<服务器公网IP>:$NGINX_PORT/"
 echo " 后台地址：http://<服务器公网IP>:$NGINX_PORT/admin"
-if [ "$ADMIN_PASSWORD" = "MiniReader@2026" ]; then
+if [ "$ADMIN_PASSWORD" = "miniadmin123" ]; then
     echo
     echo " !! 提醒：后台口令还是默认值，上线前务必改："
     echo "    ADMIN_PASSWORD='你的强口令' bash deploy/deploy.sh"
