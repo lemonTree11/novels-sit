@@ -1,0 +1,55 @@
+{# =====================================================================
+   forgot.html —— 找回密码：申请重置链接（阶段 17）
+
+   后端传入（main.py 的 forgot_form / forgot_submit）：
+     message  —— 提交后的统一提示（成功/失败都说同一句话，防账号枚举）
+     error    —— 被限流时的提示
+     dev_link —— 仅调试模式（MINI_RESET_DEBUG=1）且没配 SMTP 时，直接把链接显示出来
+     ttl      —— 链接有效期（分钟），由后端传 RESET_TOKEN_TTL_MINUTES 进来，避免文案和代码里写两个 30
+
+   为什么页面上不显示"该用户不存在"？
+     那等于给攻击者一个免费的账号枚举接口：
+     拿一份用户名字典批量试，能准确筛出哪些账号是真的，再对着这些账号撞库。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}找回密码{% endblock %}
+
+{% block content %}
+<h2>找回密码</h2>
+
+<p class="hint">
+    输入用户名，我们会给这个账号绑定的邮箱发一条重置链接。
+    链接 {{ ttl }} 分钟内有效，且只能用一次。
+</p>
+
+{% if error %}
+    <p class="form-error">{{ error }}</p>
+{% endif %}
+
+{% if message %}
+    <p class="form-ok">{{ message }}</p>
+{% endif %}
+
+{# 调试用：只有开了 MINI_RESET_DEBUG=1 才会出现。生产环境这个块永远是空的 #}
+{% if dev_link %}
+    <div class="dev-box">
+        <p><strong>调试模式</strong>：服务端没配 SMTP，直接把链接给你。</p>
+        <p><a href="{{ dev_link }}">{{ dev_link }}</a></p>
+    </div>
+{% endif %}
+
+<form method="post" action="/forgot" class="form form-narrow">
+    <label>用户名
+        <input type="text" name="username" required maxlength="32"
+               autocomplete="username" autofocus placeholder="注册时用的名字">
+    </label>
+    <button type="submit">发送重置链接</button>
+</form>
+
+<p class="hint">
+    <a href="/login">想起来了，去登录</a>
+    ·
+    没绑邮箱的账号只能请联系站长重置。
+</p>
+{% endblock %}

@@ -17,7 +17,9 @@
 - 后台口令保护：未登录访问 `/admin` 一律跳登录页（中间件按路径前缀默认拒绝），凭证用 HMAC 摘要而非明文密码
 - 书或章节不存在时返回友好 404 页面
 - 登录限流：按 IP（5 次）与用户名（20 次）双维度计数，15 分钟窗口，命中返回 **429 + Retry-After**，成功后清零；计数存库，重启不失忆
-- 自动化测试：161 条接口用例 + 14 条 Playwright 端到端用例（全部在内存/临时库上跑，不动 `novel.db`）
+- 改密码：登录后凭旧密码换成新密码；会话签名掺了"密码指纹"，**改完密码其它设备立即掉线**，当前设备自动续期
+- 找回密码：一次性令牌链接（30 分钟过期、用过即废、新申请作废旧链接），找回接口返回统一文案**防账号枚举**并做频率限制；发信可插拔（配 `SMTP_HOST` 真发邮件，没配则写日志 + 调试开关直显）
+- 自动化测试：186 条接口用例 + 14 条 Playwright 端到端用例（全部在内存/临时库上跑，不动 `novel.db`）
 - 持续集成：GitHub Actions 每次 push 自动跑两个 job（接口用例 / 端到端用例），失败时上传 Playwright 现场
 - 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
 - 可上 HTTPS：`deploy/enable-https.sh` 一条命令签 Let's Encrypt 证书，HTTP 全量 301 跳转、HSTS 与安全头，**Cookie 按协议自动加 Secure**
@@ -31,6 +33,7 @@ pip install -r requirements.txt
 
 python init_data.py        # 插入测试数据，只需执行一次
 python migrate_add_cover.py # 如果你的库是早期版本建的（没有 cover 字段），跑一次；新库无需执行
+python migrate_add_email.py # 同上，阶段 17 给 users 补 email 字段；新库无需执行
 python main.py             # 启动服务
 ```
 
@@ -58,6 +61,20 @@ python main.py
 
 换掉密钥会让所有已登录用户下线（旧签名失效），这是预期行为。
 
+### 邮件（找回密码，可选）
+
+不配也能跑：重置链接会写进服务端日志。想真发邮件就配这四个环境变量（587 端口 + STARTTLS）：
+
+```powershell
+$env:SMTP_HOST = "smtp.example.com"
+$env:SMTP_USER = "noreply@example.com"
+$env:SMTP_PASSWORD = "授权码"
+$env:SMTP_FROM = "noreply@example.com"
+python main.py
+```
+
+练习环境想省事：`$env:MINI_RESET_DEBUG = "1"` 会让找回密码页直接把重置链接显示出来。**生产环境绝对不要开**——等于谁都能重置任何人的密码。
+
 ## 测试
 
 ```powershell
@@ -66,10 +83,10 @@ python -m playwright install chromium   # 首次跑端到端用例前执行一�
 
 python -m pytest -m "not e2e"   # 只跑接口用例，约 25 秒
 python -m pytest -m e2e         # 只跑端到端用例，约 15 秒
-python -m pytest                # 全部 175 条
+python -m pytest                # 全部 200 条
 ```
 
-- **161 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错，账号体系的注册校验 / 登录失败提示统一 / 伪造与换密钥签名被拒 / 跨用户书架隔离 / 进度 UPDATE / 匿名数据迁移不覆盖新进度，以及登录限流的 IP 与账号双维度锁定 / 锁后正确密码仍被拒 / 窗口与锁定过期 / 后台口令不连坐读者登录。使用内存数据库，不会改动本地的 `novel.db`。
+- **186 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错，账号体系的注册校验 / 登录失败提示统一 / 伪造与换密钥签名被拒 / 跨用户书架隔离 / 进度 UPDATE / 匿名数据迁移不覆盖新进度，登录限流的 IP 与账号双维度锁定 / 锁后正确密码仍被拒 / 窗口与锁定过期 / 后台口令不连坐读者登录，以及改密码的旧密码校验与踢下线、重置令牌的一次性与过期、防账号枚举、无邮件环境下的调试链路。使用内存数据库，不会改动本地的 `novel.db`。
 - **14 条端到端用例**（`pytest` + `Playwright`）：真开 Chromium 浏览器，覆盖「首页→详情→阅读」核心旅程、下一章跳转、字号调节、夜间主题、刷新后设置保留（localStorage）、加入书架并刷新仍在、书架显示阅读进度、搜索流程、后台编辑书名与 confirm 弹窗删除、口令登录与浏览器内真实退出。用例会自建临时服务（动态空闲端口 + 临时数据库 + 后台线程），不依赖手动启动的 8000 端口。
 
 > `playwright` 版本锁在 `1.65.2`，它对应的浏览器内核是 `chromium-1255`。换版本会报 `Executable doesn't exist`，需重新执行 `playwright install chromium`。

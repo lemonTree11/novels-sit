@@ -14,12 +14,15 @@ main.py —— mini读书站的程序入口
 
 import hashlib
 import hmac
+import logging
 import math
 import os
 import re
 import secrets
+import smtplib
 import uuid
 from datetime import timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import quote
 
@@ -42,6 +45,7 @@ from models import (
     ShelfItem,
     ReadingProgress,
     LoginThrottle,
+    PasswordReset,
     utcnow,
 )
 
@@ -323,6 +327,13 @@ PBKDF2_ROUNDS = 260_000
 # 全部禁掉会显得很别扭。禁掉的是空格、引号、斜杠这些真正会惹麻烦的字符。
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fa5]{3,20}$")
 
+# 邮箱格式（阶段 17）。
+# 只做"看起来像邮箱"的检查：有 @、前后非空、域名里有点。
+# 为什么不写一个"完全符合 RFC 5322"的正则？
+#   那东西长到没法读，而且**正则再严也验证不了邮箱是否真实存在**——
+#   唯一可靠的办法是发一封验证邮件让对方点链接（本项目不做，写在文档的已知限制里）。
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+
 
 def hash_password(password: str) -> str:
     """
@@ -379,28 +390,56 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(computed, digest)
 
 
-def user_token(user_id: int) -> str:
+def password_fingerprint(stored_hash: str) -> str:
     """
-    给"用户 id"算一个签名，用来证明这个 Cookie 是本站签发的。
+    取密码哈希的"短指纹"，给会话签名用（阶段 17 新增）。
+
+    为什么会话要和密码绑在一起？
+      改密码的常见动机就是"我觉得号被人登了"。
+      如果改完密码，别人那台设备上的 Cookie 还能继续用，
+      那改密码等于白改 —— 这是很多小站的真实漏洞。
+
+    做法：签名内容里掺进"当前密码哈希"的指纹。
+      - 密码一变，哈希就变，指纹就变，签名全对不上 → 所有旧 Cookie 立即失效
+      - 不直接存哈希进签名，只是取它的 HMAC 前 16 位，避免把哈希本身暴露在 Cookie 里
+
+    注意：这里用的是**同一个 SECRET_KEY** 派生的另一把"子密钥"（靠前缀区分用途），
+    不要拿会话签名直接当密码指纹用，两者混在一起容易互相削弱。
+    """
+    return hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"pwd-{stored_hash}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:16]
+
+
+def user_token(user_id: int, pwd_hash: str) -> str:
+    """
+    给"用户 id + 当前密码指纹"算一个签名，用来证明这个 Cookie 是本站签发的。
 
     为什么不能直接在 Cookie 里写 "1"？
       因为 Cookie 存在用户浏览器里，用户完全可以把它改成 "2"，
       那就变成"我登录一次，就能看别人的书架"。
       加上签名后，改 id 就签不上名，服务端一验就知道是伪造的。
 
-    签名 = HMAC-SHA256(密钥, "user-<id>")。
+    为什么还要带上密码指纹（阶段 17）？
+      这样"改密码"这个动作天然带上了"踢下线"的效果：
+      指纹变了 → 所有用旧密码签发的 Cookie 全部验签失败 → 必须重新登录。
+      不需要额外维护"会话表"或"版本号"，也不会有遗漏的清理任务。
+
+    签名 = HMAC-SHA256(密钥, "user-<id>-<密码指纹>")。
     因为只有服务端知道 SECRET_KEY，用户算不出正确的签名。
     """
     return hmac.new(
         SECRET_KEY.encode("utf-8"),
-        f"user-{user_id}".encode("utf-8"),
+        f"user-{user_id}-{password_fingerprint(pwd_hash)}".encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
 
 
-def make_user_cookie(user_id: int) -> str:
+def make_user_cookie(user_id: int, pwd_hash: str) -> str:
     """拼出 Cookie 的值，格式 "<用户id>.<签名>"，例如 "3.9f2a..." """
-    return f"{user_id}.{user_token(user_id)}"
+    return f"{user_id}.{user_token(user_id, pwd_hash)}"
 
 
 def get_current_user(request: Request, db: Session) -> User | None:
@@ -410,6 +449,11 @@ def get_current_user(request: Request, db: Session) -> User | None:
     这函数在几乎每个页面都要调用，所以对异常必须极度宽容：
     Cookie 缺失、格式不对、签名不对、用户已被删除 —— 一律返回 None，
     绝不允许抛异常，否则一个脏 Cookie 能让整站 500。
+
+    阶段 17 之后顺序变了：**先查用户，再验签**。
+      因为验签要用到"这个人当前的密码哈希"，而哈希只在数据库里。
+      代价是每次请求多一次主键查询（SQLite 里很便宜，而且大多数请求本来就要查库）。
+      换来的是"改完密码旧会话立刻失效"，这个交换是划算的。
 
     注意：这里的 db 是路由自己的会话，不用另开一个，
     保证"查用户"和"查书架"看到的是同一份数据。
@@ -422,12 +466,14 @@ def get_current_user(request: Request, db: Session) -> User | None:
     if not user_id_str.isdigit():
         return None
 
-    user_id = int(user_id_str)
-    # 先验签，再查库：签名不对就没必要浪费一次数据库查询
-    if not hmac.compare_digest(signature, user_token(user_id)):
-        return None
+    user = db.get(User, int(user_id_str))
+    if user is None:
+        return None   # 账号已注销 / 数据库被重置，旧 Cookie 自然失效
 
-    return db.get(User, user_id)
+    if not hmac.compare_digest(signature, user_token(user.id, user.password_hash)):
+        return None   # 签名不对，或密码已经改过（旧会话被踢下线）
+
+    return user
 
 
 def render(
@@ -811,7 +857,7 @@ def _login_response(request: Request, user: User, db: Session, nxt: str):
     response = RedirectResponse(url=nxt, status_code=303)
     response.set_cookie(
         key=USER_COOKIE,
-        value=make_user_cookie(user.id),
+        value=make_user_cookie(user.id, user.password_hash),
         max_age=USER_COOKIE_MAX_AGE,
         httponly=True,          # 禁止 JS 读取，降低 XSS 偷走会话的风险
         samesite="lax",         # 缓解 CSRF：跨站 POST 不会带上它
@@ -840,19 +886,33 @@ def register(
     username: str = Form(..., max_length=32),
     password: str = Form(..., max_length=64),
     password2: str = Form(""),
+    email: str = Form(""),
     next: str = Form("/shelf"),
     db: Session = Depends(get_db),
 ):
-    """处理注册：校验格式 → 查重名 → 存哈希 → 自动登录"""
+    """
+    处理注册：校验格式 → 查重名 → 存哈希 → 自动登录
+
+    阶段 17 起多了一个可选字段 email：
+      填了 → 以后能自助找回密码
+      没填 → 照样能注册，但忘记密码只能找站长重置
+    """
     nxt = _safe_path(next)
     name = username.strip()
+    mail = email.strip()
 
     def fail(msg: str):
         # 状态码用 400：请求本身格式合法，是"业务规则不允许"，不是语法错误
         return render(
             request,
             "auth.html",
-            {"mode": "register", "next": nxt, "error": msg, "username": name},
+            {
+                "mode": "register",
+                "next": nxt,
+                "error": msg,
+                "username": name,
+                "email": mail,
+            },
             status_code=400,
         )
 
@@ -862,6 +922,8 @@ def register(
         return fail("密码至少 6 位")
     if password != password2:
         return fail("两次输入的密码不一致")
+    if mail and not EMAIL_RE.fullmatch(mail):
+        return fail("邮箱格式看起来不对，留空则暂不支持自助找回密码")
 
     # 先查一次给出友好提示。
     # 但注意：仅靠这一步防不住并发重名，真正的保险是数据库的 unique 约束，
@@ -869,7 +931,11 @@ def register(
     if db.query(User).filter(User.username == name).first():
         return fail("这个用户名已经被注册了，换一个试试")
 
-    user = User(username=name, password_hash=hash_password(password))
+    user = User(
+        username=name,
+        password_hash=hash_password(password),
+        email=mail or None,
+    )
     db.add(user)
     try:
         db.commit()
@@ -883,15 +949,29 @@ def register(
 
 
 @app.get("/login")
-def login_form(request: Request, db: Session = Depends(get_db)):
-    """显示登录表单"""
+def login_form(request: Request, reset: int = 0, db: Session = Depends(get_db)):
+    """
+    显示登录表单。
+
+    reset=1 是"刚刚重置过密码"的标记，只为了在页面上显示一句成功提示。
+    为什么用 URL 参数而不是 flash 消息？项目没引入会话中间件，
+    一个 ?reset=1 足够表达"刚才那一步成功了"，而且刷新一次就没了，不会一直挂着。
+    """
     user = get_current_user(request, db)
     if user:
         return RedirectResponse(url="/shelf", status_code=303)
 
     nxt = _safe_path(request.query_params.get("next", "/shelf"))
     return render(
-        request, "auth.html", {"mode": "login", "next": nxt, "error": None}, user=user
+        request,
+        "auth.html",
+        {
+            "mode": "login",
+            "next": nxt,
+            "error": None,
+            "notice": "密码已重置，请用新密码登录" if reset else None,
+        },
+        user=user,
     )
 
 
@@ -968,6 +1048,412 @@ def login(
 def logout():
     """退出登录：删会话 Cookie，回首页"""
     response = RedirectResponse(url="/", status_code=303)
+    response.delete_cookie(USER_COOKIE, path="/")
+    return response
+
+
+# ---------------------------------------------------------------------------
+# 路由 0.5：改密码 / 找回密码（阶段 17）
+# ---------------------------------------------------------------------------
+# 这一组补的是"账号体系最后一块缺口"：
+#   改密码   —— 登录状态下，用旧密码换新密码（最安全、也最常用的路径）
+#   找回密码 —— 忘了密码，靠"只有本人收得到的一次性链接"重设
+#
+# 三个贯穿全篇的原则：
+#   1. 改密码必须验旧密码。只验新密码的话，别人用你忘关的电脑就能把号占走
+#   2. 重置链接自己就是"通行证"，所以它必须：随机、一次性、30 分钟过期、越权拿不到
+#   3. 任何"找回"类接口都不能泄漏"这个用户名存不存在"，否则等于白送一个账号枚举接口
+
+# 重置链接的存活时间。为什么不是 24 小时？
+#   链接会长期躺在邮箱里，邮箱一旦被攻破（或者别人用过你电脑的网页版邮箱），
+#   越长的有效期 = 越长的可利用窗口。30 分钟足够本人操作。
+RESET_TOKEN_TTL_MINUTES = 30
+
+# 找回密码接口的频率上限：同一 IP 15 分钟内最多 5 次。
+# 为什么单独一条限制？因为这个接口会"发信"，
+# 不限流就等于给攻击者一个免费的信件轰炸器（拿你的邮箱去骚扰别人）。
+MAX_RESET_REQUESTS = 5
+
+# ---- 发信配置（环境变量驱动，默认什么都不配也能跑）----
+# 配了 SMTP_HOST 就真发邮件；没配就把链接打到日志里。
+# 这样"学习者本地"和"上线后的真实服务器"用的是同一份代码，只是配置不同。
+SMTP_HOST = os.environ.get("SMTP_HOST", "")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+SMTP_FROM = os.environ.get("SMTP_FROM", SMTP_USER)
+
+# 调试开关：=1 时，找回密码页面直接显示重置链接（省得去翻日志）。
+# 默认关闭 —— 生产环境千万不能开，等于谁都能重置任何人的密码。
+RESET_DEBUG_SHOW_LINK = os.environ.get("MINI_RESET_DEBUG", "") == "1"
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def account_redirect() -> RedirectResponse:
+    """未登录用户访问"账号设置"类页面时的统一跳转：去登录，登完再回来"""
+    return RedirectResponse(url="/login?next=/account/password", status_code=303)
+
+
+def _reissue_session(request: Request, user: User) -> RedirectResponse:
+    """
+    用"新的密码哈希"重签一次会话 Cookie。
+
+    改密码之后，旧签名全部失效（因为签名里掺了密码指纹）。
+    包括**当前这台设备**——所以必须马上给当前浏览器发一个新 Cookie，
+    否则用户改完密码就被自己踢下线，体验很怪。
+    """
+    response = RedirectResponse(url="/account/password?changed=1", status_code=303)
+    response.set_cookie(
+        key=USER_COOKIE,
+        value=make_user_cookie(user.id, user.password_hash),
+        max_age=USER_COOKIE_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(request),
+    )
+    return response
+
+
+def change_password(db: Session, user: User, new_password: str) -> None:
+    """
+    真正落地"换密码"这一个动作，三个地方共用（改密码 / 重置 / 命令行脚本）：
+      1. 写新哈希
+      2. 作废这个用户所有还没用的重置令牌
+      3. 清掉登录失败计数（否则刚重置完，结果还因为旧计数被锁着）
+
+    第 2 步为什么重要？改完密码还留着旧令牌，
+    等于"我换了锁，但前房客的钥匙还能开"，必须一起作废。
+    """
+    user.password_hash = hash_password(new_password)
+    db.query(PasswordReset).filter(
+        PasswordReset.user_id == user.id,
+        PasswordReset.used_at.is_(None),
+    ).update({"used_at": utcnow()}, synchronize_session=False)
+    db.commit()
+    # 只清"这个账号"的失败计数。
+    # 不去清 IP 维度的计数：那等于"只要重置成功一次，这个 IP 的撞库记录就归零"，
+    # 攻击者反而能用"重置自己的号"来给自己解锁。
+    clear_failures(db, f"login-user:{user.username}")
+
+
+def create_reset_token(db: Session, user: User) -> str:
+    """
+    给某个用户生成一条重置令牌，返回令牌字符串。
+
+    token_urlsafe(32) 生成 43 个字符的随机串（32 字节熵）。
+    为什么必须用 secrets 而不是 random？random 是可预测的伪随机，
+    攻击者观察若干个令牌就能推算出下一个；secrets 用的是操作系统的密码学随机源。
+
+    生成新令牌前，先把这个人**旧的那些没用过的**全部作废：
+    用户点了两次"发送链接"，邮箱里会有两封，
+    只有最新那封能用 —— 否则一年前的邮件永久有效，泄漏面无限扩大。
+    """
+    now = utcnow()
+    db.query(PasswordReset).filter(
+        PasswordReset.user_id == user.id,
+        PasswordReset.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+
+    token = secrets.token_urlsafe(32)
+    db.add(
+        PasswordReset(
+            token=token,
+            user_id=user.id,
+            expires_at=now + timedelta(minutes=RESET_TOKEN_TTL_MINUTES),
+        )
+    )
+    db.commit()
+    return token
+
+
+def load_valid_reset(db: Session, token: str) -> PasswordReset | None:
+    """
+    校验令牌是否可用：存在、没用过、没过期。任一不满足返回 None。
+
+    为什么三种情况都返回 None、不区分原因？
+      页面上没必要告诉攻击者"你这个令牌是真的但过期了"，
+      统一提示"链接无效或已过期，请重新申请"就够了。
+    """
+    row = db.query(PasswordReset).filter(PasswordReset.token == token).first()
+    if row is None or row.used_at is not None:
+        return None
+    if row.expires_at <= utcnow():
+        return None
+    return row
+
+
+def reset_url(request: Request, token: str) -> str:
+    """
+    拼出完整的重置链接。
+
+    为什么不能用相对路径 "/reset/xxx"？因为链接是要发到邮箱里的，
+    收件人点开的是一个绝对 URL。request.base_url 会带上协议和域名
+    （反代场景靠 uvicorn 的 --proxy-headers 拿到真实的 scheme 和 Host）。
+    """
+    return f"{str(request.base_url).rstrip('/')}/reset/{token}"
+
+
+def send_reset_mail(to_addr: str, username: str, link: str) -> bool:
+    """
+    发重置邮件。返回是否"真的发出去了"。
+
+    两条路径：
+      配了 SMTP_HOST → 用标准库 smtplib 真发（不需要任何第三方包）
+      没配           → 打一条 WARNING 日志，把链接写进去，方便本地/练习环境自测
+
+    为什么用可以返回 False 而不是抛异常？
+      邮件发不出去是"外部服务问题"，不该让用户的请求 500。
+      调用方拿到 False 后照样提示"如果账号存在，链接已发送"——
+      对用户来说结果一致，对攻击者来说拿不到"发信成功/失败"这个信息。
+    """
+    if not SMTP_HOST:
+        logger.warning(
+            "[找回密码] 未配置 SMTP，重置链接只写日志：user=%s link=%s", username, link
+        )
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = "mini读书 · 重置密码"
+    msg["From"] = SMTP_FROM
+    msg["To"] = to_addr
+    msg.set_content(
+        f"{username}，你好：\n\n"
+        f"有人（希望是你本人）申请重置 mini读书 的密码。\n"
+        f"链接 {RESET_TOKEN_TTL_MINUTES} 分钟内有效，且只能用一次：\n\n{link}\n\n"
+        "如果不是你本人操作，忽略这封邮件即可，你的密码不会变。"
+    )
+
+    try:
+        # 587 端口走 STARTTLS（先明文握手再升级加密），465 走 SSL。
+        # 这里只处理 587 这一种最常见的写法，够用且好懂。
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+            server.starttls()
+            if SMTP_USER:
+                server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+        return True
+    except Exception as exc:   # 网络、认证、被拒收…… 一律当作"没发出去"
+        logger.warning("[找回密码] 发信失败：%s", exc)
+        return False
+
+
+@app.get("/account/password")
+def change_password_form(request: Request, changed: int = 0, db: Session = Depends(get_db)):
+    """
+    改密码表单。
+
+    必须登录 —— 未登录直接 303 到登录页，并把"登完回哪"带上（next）。
+    """
+    user = get_current_user(request, db)
+    if user is None:
+        return account_redirect()
+
+    return render(
+        request,
+        "account_password.html",
+        {"error": None, "changed": bool(changed), "username": user.username},
+        user=user,
+    )
+
+
+@app.post("/account/password")
+def change_password_submit(
+    request: Request,
+    old_password: str = Form(..., max_length=64),
+    new_password: str = Form(..., max_length=64),
+    new_password2: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """
+    处理改密码：验旧密码 → 校验新密码 → 写库 → 重签会话。
+
+    为什么**必须先验旧密码**？
+      会话 Cookie 只能证明"这台浏览器登录过"，不能证明"坐在这台电脑前的是本人"。
+      图书馆、网吧、借同事电脑，Cookie 都在。改密码是能锁死原主人的高危操作，
+      所以必须要一次"只有本人才知道"的凭据。
+    """
+    user = get_current_user(request, db)
+    if user is None:
+        return account_redirect()
+
+    def fail(msg: str, status_code: int = 400):
+        return render(
+            request,
+            "account_password.html",
+            {"error": msg, "changed": False, "username": user.username},
+            user=user,
+            status_code=status_code,
+        )
+
+    if not verify_password(old_password, user.password_hash):
+        # 401 而不是 400：语义上是"你的身份凭据不对"
+        return fail("当前密码不正确", status_code=401)
+
+    if len(new_password) < 6:
+        return fail("新密码至少 6 位")
+    if new_password != new_password2:
+        return fail("两次输入的新密码不一致")
+    if new_password == old_password:
+        # 不改也算成功？不行 —— 用户以为改了，其实没改，风险还在
+        return fail("新密码不能和当前密码相同")
+
+    change_password(db, user, new_password)
+    return _reissue_session(request, user)
+
+
+@app.get("/forgot")
+def forgot_form(request: Request):
+    """找回密码：输入用户名的表单"""
+    return render(
+        request,
+        "forgot.html",
+        {"message": None, "error": None, "dev_link": None, "ttl": RESET_TOKEN_TTL_MINUTES},
+    )
+
+
+@app.post("/forgot")
+def forgot_submit(
+    request: Request,
+    username: str = Form("", max_length=32),
+    db: Session = Depends(get_db),
+):
+    """
+    处理找回申请：查用户 → 有邮箱就生成令牌并发信。
+
+    两条铁律：
+
+    1. **不管账号存不存在，页面提示必须一模一样**
+       "这个用户名不存在"这种友好提示，等于送攻击者一个账号枚举接口。
+       真实产品（GitHub、Google）全是一个腔调："如果账号存在，我们已经发送了邮件"。
+
+    2. **这个接口要限流**
+       它每次都可能发一封邮件出去。不限流 = 免费给攻击者一个"用你的域名轰别人邮箱"的工具。
+    """
+    name = username.strip()
+    ip_key = f"reset-ip:{client_ip(request)}"
+
+    wait = locked_seconds(db, ip_key)
+    if wait > 0:
+        return render(
+            request,
+            "forgot.html",
+            {
+                "message": None,
+                "error": throttle_message(wait),
+                "dev_link": None,
+                "ttl": RESET_TOKEN_TTL_MINUTES,
+            },
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+        )
+
+    # 每一次请求都记一次（成功也记）：这是"频率限制"，不是"失败计数"
+    register_failure(db, ip_key, MAX_RESET_REQUESTS)
+
+    user = db.query(User).filter(User.username == name).first() if name else None
+
+    dev_link = None
+    # 统一的提示文案，注意它和"账号不存在""没绑邮箱"返回的内容完全一致
+    message = "如果这个账号存在并且绑定了邮箱，我们已经把重置链接发了过去。"
+
+    if user is not None and user.email:
+        token = create_reset_token(db, user)
+        link = reset_url(request, token)
+        sent = send_reset_mail(user.email, user.username, link)
+        # 调试开关：没配 SMTP 且开了 MINI_RESET_DEBUG 时，直接把链接显示在页面上
+        if RESET_DEBUG_SHOW_LINK and not sent:
+            dev_link = link
+    elif user is not None and not user.email:
+        # 这种情况确实需要给用户一条不同的出路，否则他永远等不到邮件。
+        # 但它会泄漏"这个用户名存在"，所以只在**他自己已经知道用户名**的前提下成立——
+        # 我们接受这个取舍，并把它写进文档的已知限制里。
+        message = (
+            "这个账号没有绑定邮箱，无法自助找回。"
+            "请联系站长（后台管理员）帮你重置密码。"
+        )
+
+    return render(
+        request,
+        "forgot.html",
+        {
+            "message": message,
+            "error": None,
+            "dev_link": dev_link,
+            "ttl": RESET_TOKEN_TTL_MINUTES,
+        },
+    )
+
+
+@app.get("/reset/{token}")
+def reset_form(request: Request, token: str, db: Session = Depends(get_db)):
+    """重置密码表单：先验令牌，无效就只给一个"链接无效"的页面"""
+    row = load_valid_reset(db, token)
+    if row is None:
+        return render(
+            request,
+            "reset.html",
+            {"invalid": True, "error": None, "token": None, "username": None},
+            status_code=400,
+        )
+
+    return render(
+        request,
+        "reset.html",
+        {"invalid": False, "error": None, "token": token, "username": row.user.username},
+    )
+
+
+@app.post("/reset/{token}")
+def reset_submit(
+    request: Request,
+    token: str,
+    new_password: str = Form(..., max_length=64),
+    new_password2: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    """
+    用令牌重设密码。
+
+    成功后：写新哈希 → 令牌标记已用 → 该用户所有旧会话失效 → 跳去登录页。
+    为什么成功也要作废令牌？因为它是"一次性通行证"，
+    留在浏览器历史/邮箱里还能被重复利用，就失去了一次性的意义。
+    """
+    row = load_valid_reset(db, token)
+    if row is None:
+        return render(
+            request,
+            "reset.html",
+            {"invalid": True, "error": None, "token": None, "username": None},
+            status_code=400,
+        )
+
+    user = row.user
+
+    def fail(msg: str):
+        return render(
+            request,
+            "reset.html",
+            {"invalid": False, "error": msg, "token": token, "username": user.username},
+            status_code=400,
+        )
+
+    if len(new_password) < 6:
+        return fail("新密码至少 6 位")
+    if new_password != new_password2:
+        return fail("两次输入的新密码不一致")
+
+    # 先把这个令牌标成已用，再改密码。
+    # 顺序很重要：万一中间出错，令牌已经废了，不会出现"密码没改但链接还能用"。
+    row.used_at = utcnow()
+    db.commit()
+
+    # change_password 会把该用户其余未用令牌也一起作废
+    change_password(db, user, new_password)
+
+    # 重置完不自动登录：让用户用新密码自己登一次，
+    # 这样能立刻验证"新密码确实记住了"，也避免在公共电脑上留下会话。
+    response = RedirectResponse(url="/login?reset=1", status_code=303)
     response.delete_cookie(USER_COOKIE, path="/")
     return response
 

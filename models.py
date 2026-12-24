@@ -8,6 +8,7 @@ models.py —— 数据层，整个项目的地基
      User（账号）、ShelfItem（书架）          —— 用户体系（阶段 15 新增）
      ReadingProgress（阅读进度）            —— 阶段 15
      LoginThrottle（登录失败计数）           —— 登录限流，阶段 16
+     PasswordReset（找回密码令牌）           —— 阶段 17
 3. 提供 get_db()，作为 FastAPI 的依赖，给每个请求发一个数据库会话
 4. 首次导入时自动建表（Base.metadata.create_all）
 
@@ -178,6 +179,14 @@ class User(Base):
     # 长度给 200：pbkdf2_sha256$260000$<64 位盐>$<64 位摘要> 约 110 字符，留足余量
     password_hash = Column(String(200), nullable=False)
 
+    # 阶段 17：邮箱，用来收"找回密码"的链接。
+    # 为什么可空？注册时不强制填（很多人只想随便注册一个看书的号），
+    # 没填的账号就享受不到自助找回，只能找站长重置——这是明确的取舍，不是遗漏。
+    # 为什么不做 unique？找回密码是按"用户名"查账号的，邮箱只用来发信，
+    # 不和身份绑定，就不会出现"邮箱重复导致注册失败"这种体验损失。
+    # （真实产品往往要"邮箱唯一 + 发验证邮件确认"，本项目不做验证，写在文档里）
+    email = Column(String(120), nullable=True)
+
     # default 用的是"函数对象"utcnow，不是 utcnow() 的结果。
     # 写成后者的话，模块导入时就把时间算死了，所有用户的时间戳都会一样。
     created_at = Column(DateTime, default=utcnow)
@@ -190,6 +199,11 @@ class User(Base):
     )
     progresses = relationship(
         "ReadingProgress", back_populates="user", cascade="all, delete-orphan"
+    )
+    # 阶段 17：找回密码令牌。删账号时令牌一起清，
+    # 否则会留下"指向不存在用户"的令牌，谁也说不清它还能不能用来改密码。
+    resets = relationship(
+        "PasswordReset", back_populates="user", cascade="all, delete-orphan"
     )
 
 
@@ -296,9 +310,54 @@ class LoginThrottle(Base):
 
 
 # ---------------------------------------------------------------------------
+# 表 7：password_resets（找回密码令牌，阶段 17）
+# ---------------------------------------------------------------------------
+class PasswordReset(Base):
+    """
+    一条记录 = "某个用户申请过一次重置密码，发出去的那个链接"。
+
+    这张表解决一个核心问题：**找回密码凭什么证明"你就是本人"？**
+      - 不能靠用户名 —— 谁都知道别人的用户名
+      - 不能靠密保问题 —— 生日、宠物名早就被社交网络卖了
+      - 只能靠"只有本人才收得到的东西" → 邮箱里的一次性链接
+
+    四个关键字段的用意：
+      token   随机串（`secrets.token_urlsafe`），等于一次性的临时通行证。
+              为什么要随机而不是用户 id 加密？因为随机串猜不出来，
+              而且**没有规律**：看到 A 的令牌推测不出 B 的令牌。
+      expires_at  到期时间（30 分钟）。链接会留在邮箱里很久，
+              万一邮箱被日后攻破，过期令牌也不再有价值。
+      used_at     用过就作废（一次性）。同一个链接不能改两次密码，
+              否则邮箱里那封旧邮件永久有效。
+      user_id 谁申请的。注意它和 Token 之间是"多对一"：
+              同一个人可以申请多次，但**每次申请都作废旧的那些**（见 main.py）。
+
+    安全上还有两个必须做的事（都在 main.py 里）：
+      1. 令牌只存"随机串本身"，但永远只能通过 HTTPS 传输 —— 明文链路会被抓包
+      2. 改密码成功后，该用户所有未使用的令牌一律作废
+    """
+
+    __tablename__ = "password_resets"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # unique + index：令牌必须全局唯一，且查询极频繁（每次点链接都查一次）
+    # 43 个字符左右（32 字节 base64url），给 64 位余量
+    token = Column(String(64), unique=True, index=True, nullable=False)
+
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)   # 为空表示"还没用过"
+    created_at = Column(DateTime, default=utcnow)
+
+    user = relationship("User", back_populates="resets")
+
+
+# ---------------------------------------------------------------------------
 # 建表
 # ---------------------------------------------------------------------------
-# 根据上面定义的五个类，在数据库里创建对应的表。
+# 根据上面定义的七个类，在数据库里创建对应的表。
 # create_all 是"检查式创建"：表已存在就跳过，不会删数据，所以可以放心重复执行。
 # 注意：
 #   1. 它只会新建缺失的表 —— 所以给老库加"新表"（如 users / shelf_items）

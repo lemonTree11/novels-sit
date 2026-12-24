@@ -5,7 +5,9 @@
      mode     —— "login" 或 "register"，决定标题、action、要不要"确认密码"框
      next     —— 成功后跳去哪（默认 /shelf）。后端会再用 _safe_path() 校验一遍
      error    —— 错误提示文案，第一次打开时是 None
+     notice   —— 成功类提示（阶段 17：重置完密码跳到登录页时显示一句）
      username —— 出错时回填用户已经输入的名字（不用重新敲一遍）
+     email    —— 阶段 17：注册时可选填的邮箱，出错时同样回填
 
    为什么登录和注册共用一个模板？
      两个页面的结构 95% 一样，只有标题、按钮文字、多一个"确认密码"框的区别。
@@ -28,6 +30,13 @@
 
 {% if error %}
     <p class="form-error">{{ error }}</p>
+{% endif %}
+
+{# 成功提示（阶段 17）：重置完密码跳回登录页时显示。
+   不是每个路由都会传 notice，Jinja 里未定义的变量渲染成空字符串，所以不加判断也不会报错；
+   但显式 if 一下更清楚：这块只有登录成功后才会出现。 #}
+{% if notice %}
+    <p class="form-ok">{{ notice }}</p>
 {% endif %}
 
 <form method="post" action="{{ '/register' if is_register else '/login' }}" class="form form-narrow">
@@ -56,6 +65,14 @@
             <input type="password" name="password2" required minlength="6" maxlength="64"
                    autocomplete="new-password" placeholder="再输一遍，防止打错">
         </label>
+
+        {# 阶段 17：邮箱可选。填了才能自助找回密码，所以这里把利害关系直接讲清楚 #}
+        <label>邮箱（可选）
+            <input type="email" name="email" maxlength="120"
+                   value="{{ email or '' }}"
+                   autocomplete="email"
+                   placeholder="填了才能自助找回密码">
+        </label>
     {% endif %}
 
     <button type="submit">{{ "注册并登录" if is_register else "登录" }}</button>
@@ -67,6 +84,8 @@
         已经有账号了？<a href="/login?next={{ next | urlencode }}">直接登录</a>
     {% else %}
         还没有账号？<a href="/register?next={{ next | urlencode }}">注册一个</a>
+        ·
+        <a href="/forgot">忘记密码？</a>
     {% endif %}
 </p>
 {% endblock %}

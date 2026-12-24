@@ -238,12 +238,20 @@ def test_cookie_signature_changes_with_user_id():
     不同用户 id 的签名必须不同，否则"改 id"这种攻击直接成立。
 
     这是纯函数级断言，不需要发请求 —— 逻辑层的问题在逻辑层测，最快。
+
+    阶段 17 起签名多了第二个参数（当前密码哈希）：
+    顺便验证"密码哈希不同 → 签名也不同"，这正是"改密码踢下线"的底层机制。
     """
-    assert main.user_token(1) != main.user_token(2)
-    # 同一个 id 每次算出来必须一致，否则用户刷新一下就掉线
-    assert main.user_token(7) == main.user_token(7)
+    hash_a = "pbkdf2_sha256$260000$aaa$bbb"
+    hash_b = "pbkdf2_sha256$260000$ccc$ddd"
+
+    assert main.user_token(1, hash_a) != main.user_token(2, hash_a)
+    # 同一个 id、同一个密码，每次算出来必须一致，否则用户刷新一下就掉线
+    assert main.user_token(7, hash_a) == main.user_token(7, hash_a)
     # 签名长度固定 64（SHA-256 十六进制）
-    assert len(main.user_token(7)) == 64
+    assert len(main.user_token(7, hash_a)) == 64
+    # 密码变了签名必须跟着变，否则改完密码旧会话还能用
+    assert main.user_token(7, hash_a) != main.user_token(7, hash_b)
 
 
 def test_signed_cookie_with_wrong_secret_rejected(monkeypatch, client_anon):

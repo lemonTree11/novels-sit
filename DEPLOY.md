@@ -233,6 +233,9 @@ sudo systemctl reload nginx
 3. **域名**：`nginx.conf` 里 `server_name _;` 改成 `server_name 你的域名;`
 4. **HTTPS**：现在还是 http，后台口令和读者密码都是明文传的。下面第八节专门讲。
 
+> 阶段 17 补充两条：想让真实用户自助找回密码，`SMTP_HOST` 等四个变量必须配（见「七点四五」）；
+> `MINI_RESET_DEBUG` 必须保持关闭，开了等于谁都能重置任何人的密码。
+
 ---
 
 ## 七点四、登录限流（阶段 16，无需额外配置）
@@ -278,6 +281,78 @@ sqlite3 /opt/novels-site/novel.db "DELETE FROM login_throttles;"
 注意**用户名阈值不要往 5 那种小数调**——那等于把"锁死别人账号"的能力交到任何路人手里（锁定型 DoS）。
 
 **已知取舍**：计数存库，冷门站点的表会长期只有几十行；如果将来流量大，可以换成 Redis 并加个清理任务，接口形态（`locked_seconds` / `register_failure` / `clear_failures`）不用改。
+
+---
+
+## 七点四五、改密码 / 找回密码（阶段 17）
+
+这一阶段上线要做三件事，**只做前两件就能用**，第三件是可选的邮件服务。
+
+### 第 1 件：给老库补 `users.email` 字段（必做）
+
+`create_all` 只会建新表、不会给老表加字段，所以老库必须先跑迁移（幂等，跑几次都行）：
+
+```bash
+cd /opt/novels-site
+sudo .venv/bin/python migrate_add_email.py
+# [完成] 已给 novel.db 的 users 表添加 email 字段。
+```
+
+新表 `password_resets` 不用管，程序启动时会自动建出来。
+
+### 第 2 件：确认反代头透传（必做）
+
+重置链接是拼**绝对 URL** 的（要发到邮箱里），后端靠 `request.base_url` 拿协议和域名：
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;   # 少了它，HTTPS 站点会生成 http:// 的链接
+```
+
+uvicorn 也要带 `--proxy-headers --forwarded-allow-ips=127.0.0.1`（部署模板里已有）。
+
+验证方法：随便打开一个页面，看 HTML 里有没有绝对地址；或在找回页提交一次，看日志里那条 `link=https://...` 用的是不是 https。
+
+### 第 3 件：配邮件服务（可选）
+
+不配也能用：链接会写进日志（`[找回密码] 未配置 SMTP，重置链接只写日志`），你手动把它发给用户即可。
+
+想真发信，就给进程加四个环境变量（以 supervisord 为例）：
+
+```ini
+; deploy/supervisord.runtime.conf 的 [program:novels-site] 里 environment 那行追加
+environment=ADMIN_PASSWORD="...",SECRET_KEY="...",SMTP_HOST="smtp.example.com",SMTP_PORT="587",SMTP_USER="noreply@example.com",SMTP_PASSWORD="授权码",SMTP_FROM="noreply@example.com"
+```
+
+改完 `sudo supervisorctl -c deploy/supervisord.runtime.conf restart novels-site`，然后自己走一次找回流程确认能收到。
+
+> 常见坑：企业邮箱（QQ/163）用的是**授权码**不是登录密码；587 端口走 STARTTLS，465 是 SSL，本项目只实现了 587。
+
+### 绝对不要做的事
+
+**不要在生产开 `MINI_RESET_DEBUG=1`。** 它会让找回密码页直接把重置链接显示在页面上，
+等于关闭了"必须收到邮件"这一环——谁都能重置任何人的密码。这个开关只给本地/练习环境用。
+
+### 上线验证清单
+
+```bash
+# 1) 迁移是否生效
+sqlite3 /opt/novels-site/novel.db "PRAGMA table_info(users);" | grep email
+
+# 2) 找回接口是否在工作（不存在的账号也应返回同一句话，且不报错）
+curl -s -X POST http://127.0.0.1:8001/forgot -d "username=nobody" | grep -o "如果这个账号存在"
+
+# 3) 限流是否生效（连发 6 次，最后一次应该是 429）
+for i in $(seq 1 6); do
+  curl -s -o /dev/null -w "%{http_code} " -X POST http://127.0.0.1:8001/forgot -d "username=nobody"
+done; echo
+```
+
+第 3 步跑完记得清一下计数，否则自己测试时会被锁 15 分钟：
+
+```bash
+sqlite3 /opt/novels-site/novel.db "DELETE FROM login_throttles WHERE key LIKE 'reset-ip:%';"
+```
 
 ---
 

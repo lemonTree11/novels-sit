@@ -42,6 +42,8 @@
         #}
         {% if current_user %}
             <span class="nav-user">你好，{{ current_user.username }}</span>
+            {# 阶段 17：账号设置入口。只对登录用户显示 #}
+            <a href="/account/password" class="nav-link">修改密码</a>
             <form method="post" action="/logout" class="inline-form nav-logout">
                 <button type="submit" class="link-button">退出登录</button>
             </form>

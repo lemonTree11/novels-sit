@@ -465,6 +465,31 @@ button.link-button.danger {
     border-radius: 6px;
 }
 
+/* 操作成功的提示（阶段 17）：绿字 + 浅绿底，和 .form-error 形成对照，
+   用户不用读文字就能分辨"成了"还是"没成" */
+.form-ok {
+    max-width: 360px;
+    padding: 8px 12px;
+    font-size: 15px;
+    color: #05603a;
+    background: #ecfdf3;
+    border: 1px solid #a6f4c5;
+    border-radius: 6px;
+}
+
+/* 调试专用的信息块（阶段 17）：黄色，故意做得"不像正式提示"，
+   免得有人误以为生产环境本该这样 */
+.dev-box {
+    max-width: 520px;
+    padding: 10px 14px;
+    font-size: 14px;
+    color: #7a2e0e;
+    background: #fffaeb;
+    border: 1px dashed #fdb022;
+    border-radius: 6px;
+    word-break: break-all;   /* 链接很长，不换行会把布局撑破 */
+}
+
 /* 页头的"退出后台"按钮：跟导航链接同一行、同一个视觉层级 */
 .nav-logout {
     margin-left: 16px;
