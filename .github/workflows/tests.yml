@@ -1,0 +1,80 @@
+name: tests
+
+# 什么时候跑：
+#   push 到 main  → 每次提交都验一遍
+#   workflow_dispatch → 手动点一下重跑（GitHub 网页 / API 都能触发）
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支如果连续推了多次，把前面还没跑完的取消掉，省时间也省额度
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------
+  # 一、接口用例：161 条，几十秒出结果，这是主要的"红绿灯"
+  # ---------------------------------------------------------------
+  api-tests:
+    name: 接口用例（不含 E2E）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Python 3.13（与本地一致）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip          # 缓存 ~/.cache/pip，第二次起装包快很多
+
+      - name: 装依赖
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: 跑接口用例
+        run: python -m pytest -m "not e2e"
+
+  # ---------------------------------------------------------------
+  # 二、端到端用例：14 条，要真开 Chromium，慢一些
+  #    单独一个 job 的好处：它慢/偶发失败不会拖累上面那个快反馈
+  # ---------------------------------------------------------------
+  e2e-tests:
+    name: 端到端用例（Chromium）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Python 3.13（与本地一致）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: 装依赖
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      # --with-deps：顺带用 apt 装 Chromium 需要的系统库（libnss3 等）。
+      # 不装的话浏览器启动会直接报 "Host system is missing dependencies"。
+      # 下载的是 playwright 1.65.2 对应的 chromium-1255，和本地一致。
+      - name: 装浏览器内核
+        run: python -m playwright install --with-deps chromium
+
+      - name: 跑端到端用例
+        run: python -m pytest -m e2e
+
+      # 失败时把 Playwright 的截图/录像传上来，方便判断是"真坏了"还是"加载慢"
+      - name: 上传失败现场（仅在失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7

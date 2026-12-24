@@ -1,0 +1,12 @@
+# mini读书 开发/测试依赖（只装在生产依赖之上的"额外那几样"）
+#
+# 生产环境不需要这些，只有跑测试、跑 CI 时才装：
+#   pip install -r requirements.txt -r requirements-dev.txt
+#
+# 为什么单独一个文件？
+#   镜像/服务器越小越好，pytest、playwright 这些几百 MB 的东西不该进生产。
+#   CI 里两个都装，本地开发也是两个都装，口径一致。
+
+pytest==9.2.0
+httpx==0.29.0        # starlette 的 TestClient 依赖它，但不会随 fastapi 自动装
+playwright==1.65.2    # 端到端测试用，版本必须和本机一致（对应 chromium-1255）
