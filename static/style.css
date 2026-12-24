@@ -1,340 +1,666 @@
 /* =====================================================================
-   style.css —— 全站样式
+   style.css —— 全站样式（阶段 19：视觉重做，主题「纸感书房」）
 
-   由 templates/base.html 里的 <link href="/static/style.css"> 引入，
-   实际文件位置：static/style.css（main.py 里通过 StaticFiles 挂载了 /static）
+   ------------------------------------------------------------------
+   一、设计规划（改样式前先看这一段，别直接改数值）
+   ------------------------------------------------------------------
+   1. 气质：像纸，不像屏幕。
+      底色不是纯白，而是带一点暖的纸色（#faf7f2）；标题用衬线字（宋体一族），
+      正文界面用系统无衬线字。中文阅读类产品，"字"本身就是最重要的设计元素。
 
-   配色由 CSS 变量控制，阅读页的 static/reader.js 通过给 <html> 加
-   data-reader-theme 属性来切换主题，样式表负责具体的颜色值。
+   2. 只有两个颜色在说话：
+      墨绿（--accent）代表"可操作 / 当前状态"；其余全是不同深浅的墨色文字
+      与极淡的分隔线。一本书的封面占位也刻意做成"纸+书脊"的低饱和样式，
+      不再是一整块刺眼的亮蓝 —— 满屏彩色块是廉价感的主要来源。
+
+   3. 层级靠"字重 + 字号 + 留白"，不靠线框。
+      分隔线一律 1px 的 --line（接近纸上的浅印），不画重边框。
+
+   4. 尺寸有节奏，不许出现随手写的数字：
+      间距  4 / 8 / 12 / 16 / 24 / 32 / 48（8 的倍数为主）
+      圆角  6（小图）/ 10（控件、卡片）/ 14（大卡）/ 999（胶囊按钮）
+      字号  0.78rem 标签 / 0.85rem 辅助 / 0.95rem 正文界面 /
+            1.15rem 列表标题 / 1.6rem 页面标题 / 2rem 详情书名 / 19px 阅读正文
+
+   5. 四套主题（白 / 米黄 / 护眼绿 / 夜间）只允许改**变量**，不许写第二份规则。
+      阅读页的 static/reader.js 通过给 <html> 加 data-reader-theme 来切换，
+      所以下面所有颜色都必须是变量，且每个主题都要把变量补全。
+
+   6. 一条硬约束：夜间主题下 body 的背景色必须正好是 #1b1b1b。
+      端到端用例 tests/test_e2e.py 会等 `rgb(27, 27, 27)` 出现再断言，
+      改了要同步改测试，别以为随便调个深灰没关系。
+
+   ------------------------------------------------------------------
+   二、文件结构（按页面从上往下找）
+   ------------------------------------------------------------------
+   1. 设计令牌（颜色 / 字体 / 尺寸）
+   2. 四套主题
+   3. 基础排版（body / main / 标题 / 链接）
+   4. 页头导航
+   5. 通用控件（按钮 / 输入框 / 提示条 / 空状态）
+   6. 首页（搜索 / 继续阅读 / 书籍列表 / 分页）
+   7. 详情页（书头 / 目录）
+   8. 阅读页（工具栏 / 正文 / 上下章）
+   9. 书架
+   10. 后台（表单 / 表格）
+   11. 账号相关页面
+   12. 窄屏适配
    ===================================================================== */
 
-/* ---------- 主题配色变量 ---------- */
+
+/* =====================================================================
+   1. 设计令牌 —— 全站唯一的一组"设计参数"
+   ===================================================================== */
 :root {
-    --page-bg: #ffffff;         /* 页面背景 */
-    --page-fg: #222222;         /* 正文颜色 */
-    --reader-font-size: 18px;   /* 阅读页正文字号，JS 会动态覆盖这个变量 */
+    /* ---- 字体 ---- */
+    /* 衬线：书名、页面标题、阅读正文。这些字体都是系统自带的，不联网也能用 */
+    --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong,
+                  SimSun, Georgia, serif;
+    /* 无衬线：导航、按钮、表单这类"界面文字" */
+    --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+
+    /* ---- 颜色（浅色 / 默认主题） ---- */
+    --paper: #faf7f2;        /* 页面底色：暖白纸 */
+    --surface: #fffdfa;      /* 卡片、输入框的"纸面"，比页面底略亮 */
+    --ink: #26221d;          /* 主文字：接近黑，但偏暖 */
+    --ink-soft: #6f6559;     /* 次要文字：作者、说明 */
+    --ink-faint: #9c9285;    /* 更弱的文字：计数、占位提示 */
+    --line: #e7dfd2;         /* 分隔线：像纸上的浅印 */
+    --accent: #35624f;       /* 主色：墨绿，只用于"可操作 / 当前" */
+    --accent-hover: #2a4f40; /* 主色按下 / 悬停 */
+    --accent-soft: #e9f1ec;  /* 主色的淡底：悬停背景、进度条槽 */
+    --danger: #b3402c;       /* 危险操作：删除 */
+
+    /* ---- 封面占位块（没上传封面的书）---- */
+    --cover-a: #efe6d5;
+    --cover-b: #e2d4bc;
+    --cover-ink: #8a7861;
+    --cover-spine: rgba(86, 66, 42, 0.3);
+
+    /* ---- 阴影：极轻，只为"浮起 1px"，不要做厚重的投影 ---- */
+    --shadow-sm: 0 1px 2px rgba(38, 34, 29, 0.05);
+    --shadow-md: 0 2px 4px rgba(38, 34, 29, 0.05), 0 10px 24px rgba(38, 34, 29, 0.06);
+
+    /* ---- 圆角 ---- */
+    --radius-s: 6px;
+    --radius: 10px;
+    --radius-l: 14px;
+    --radius-pill: 999px;
+
+    /* ---- 布局 ---- */
+    --maxw: 940px;           /* 内容最大宽度 */
+    --reading-w: 620px;      /* 阅读页正文列宽：面包屑 / 标题 / 正文 / 上下章都对齐它 */
+
+    /* ---- 兼容旧变量 ----
+       阅读页 JS 改的是 --reader-font-size；body 读的是 --page-bg / --page-fg。
+       这三个变量名从早期版本就存在，保留它们，JS 一行都不用改。 */
+    --page-bg: var(--paper);
+    --page-fg: var(--ink);
+    --reader-font-size: 19px;
 }
 
-/* 四种背景主题：只覆盖变量，其他样式自动跟着变 */
+
+/* =====================================================================
+   2. 四套主题 —— 只覆盖变量
+   ===================================================================== */
+/* 米黄：偏棕的纸张，适合长时间阅读 */
 html[data-reader-theme="sepia"] {
-    --page-bg: #f5ecd9;
-    --page-fg: #3b2f1f;
+    --paper: #f4e8cf;
+    --surface: #fbf3e0;
+    --ink: #3b2f1f;
+    --ink-soft: #6b5942;
+    --ink-faint: #98846a;
+    --line: #e2d4b4;
+    --accent: #7a5a33;
+    --accent-hover: #64482a;
+    --accent-soft: #eadfc4;
+    --cover-a: #e7d8b8;
+    --cover-b: #d9c69f;
+    --cover-ink: #6b5738;
+    --cover-spine: rgba(90, 68, 38, 0.3);
 }
 
+/* 护眼绿：低饱和的浅绿 */
 html[data-reader-theme="green"] {
-    --page-bg: #cce8cf;
-    --page-fg: #1f3322;
+    --paper: #dcebd8;
+    --surface: #eef7e9;
+    --ink: #1f3322;
+    --ink-soft: #4a6350;
+    --ink-faint: #7b917f;
+    --line: #c2d8bc;
+    --accent: #2f6b4f;
+    --accent-hover: #245740;
+    --accent-soft: #cde3c7;
+    --cover-a: #cfe2c8;
+    --cover-b: #bcd4b4;
+    --cover-ink: #4f6a4a;
+    --cover-spine: rgba(45, 75, 40, 0.25);
 }
 
+/* 夜间：#1b1b1b 是页面底色，被端到端用例写死断言了，别改 */
 html[data-reader-theme="dark"] {
-    --page-bg: #1b1b1b;
-    --page-fg: #c9c9c9;
+    --paper: #1b1b1b;
+    --surface: #232120;
+    --ink: #e8e2d8;
+    --ink-soft: #a9a196;
+    --ink-faint: #7d7669;
+    --line: #38342f;
+    --accent: #8fbfa8;
+    --accent-hover: #a8d0bc;
+    --accent-soft: #232e28;
+    --danger: #e0836f;
+    --cover-a: #2c2823;
+    --cover-b: #241f1b;
+    --cover-ink: #b9ab97;
+    --cover-spine: rgba(255, 255, 255, 0.08);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 2px 4px rgba(0, 0, 0, 0.3), 0 10px 24px rgba(0, 0, 0, 0.35);
 }
 
-/* ---------- 页面整体 ---------- */
+
+/* =====================================================================
+   3. 基础排版
+   ===================================================================== */
+* {
+    box-sizing: border-box;   /* 让 padding / border 算进宽度，布局才可预测 */
+}
+
 body {
-    max-width: 800px;      /* 最大宽度 800px，宽屏下不会拉得太长，读起来更舒服 */
-    margin: 0 auto;        /* 左右 auto 实现水平居中 */
-    padding: 20px;         /* 四周留白 */
-    font-size: 18px;       /* 正文字号比默认大一点，长时间阅读更友好 */
-    line-height: 1.8;      /* 行高 1.8 倍，长文本不压迫 */
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.75;
     background: var(--page-bg);
     color: var(--page-fg);
-    /* 切换主题时颜色平滑过渡，避免突然闪一下刺眼 */
+    -webkit-font-smoothing: antialiased;
+    /* 切换主题时颜色平滑过渡，避免闪屏；
+       注意用例里靠"轮询等最终色"来绕过这段过渡，所以这里保留没问题 */
     transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-/* 链接颜色：默认蓝色在深色背景上看不清，夜间主题单独调亮 */
+main {
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 40px 24px 80px;   /* 上留白给标题，下留白让最后一行不贴边 */
+}
+
+h1, h2, h3, h4 {
+    font-family: var(--font-serif);   /* 标题统一衬线，气质来源 */
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink);
+    line-height: 1.4;
+}
+
+h2 {
+    margin: 0 0 20px;
+    font-size: 1.6rem;
+}
+
+h3 {
+    margin: 32px 0 12px;
+    font-size: 1.15rem;
+}
+
+p {
+    margin: 0 0 12px;
+}
+
 a {
-    color: #2563eb;
-}
-
-html[data-reader-theme="dark"] a {
-    color: #7cb0ff;
-}
-
-/* ---------- 阅读页：阅读设置工具栏 ---------- */
-.reader-toolbar {
-    display: flex;
-    flex-wrap: wrap;       /* 窄屏时按钮自动换行，不会挤成一坨 */
-    gap: 8px;
-    align-items: center;
-    padding: 10px 12px;
-    margin-bottom: 1.5rem;
-    font-size: 14px;
-    border: 1px solid #ddd;
-    border-radius: 8px;
-    background: #fafafa;
-}
-
-html[data-reader-theme="dark"] .reader-toolbar {
-    background: #262626;
-    border-color: #3a3a3a;
-}
-
-.reader-toolbar button {
-    padding: 4px 10px;
-    font-size: 14px;
-    color: #333;
-    background: #fff;
-    border: 1px solid #ccc;
-    border-radius: 5px;
-    cursor: pointer;
-}
-
-html[data-reader-theme="dark"] .reader-toolbar button {
-    color: #ddd;
-    background: #333;
-    border-color: #4a4a4a;
-}
-
-.reader-toolbar button:hover {
-    border-color: #2563eb;
-    color: #2563eb;
-}
-
-/* 当前选中的背景色按钮高亮，告诉用户"现在用的是这个" */
-.reader-toolbar button.active {
-    color: #fff;
-    background: #2563eb;
-    border-color: #2563eb;
-}
-
-.toolbar-label {
-    color: #666;
-}
-
-html[data-reader-theme="dark"] .toolbar-label {
-    color: #9a9a9a;
-}
-
-/* 竖直分隔线，把工具栏分成"字号 / 背景 / 复位"三组 */
-.toolbar-sep {
-    width: 1px;
-    height: 18px;
-    background: #ddd;
-    margin: 0 4px;
-}
-
-html[data-reader-theme="dark"] .toolbar-sep {
-    background: #4a4a4a;
-}
-
-/* ---------- 章节正文 ---------- */
-.content {
-    margin: 2rem 0;        /* 上下留白，2rem ≈ 32px */
-    /* 字号来自 CSS 变量：默认 18px，reader.js 改这个变量就能整体缩放正文。
-       18px 是兜底值，万一 JS 没加载也不至于没字号 */
-    font-size: var(--reader-font-size, 18px);
-    /* pre-line 的作用：保留文本里的换行符，但合并多余空格。
-       这样数据库里存的多段正文能按原样分段显示，
-       配合模板里的 |safe 一起使用。 */
-    white-space: pre-line;
-}
-
-/* ---------- 上一章 / 目录 / 下一章 导航条 ---------- */
-.nav {
-    margin-top: 2rem;      /* 和正文拉开距离，避免误触 */
-}
-
-/* ---------- 导航里的链接加点间距（可选，可自行调） ---------- */
-.nav a {
-    margin-right: 12px;
-}
-
-/* ---------- 站点品牌名（页头那个 mini读书） ---------- */
-.brand {
-    font-weight: 700;          /* 加粗，作为站点标识更醒目 */
-    font-size: 1.3rem;         /* 比正文大一号 */
-    text-decoration: none;     /* 去掉链接默认下划线 */
-    color: #222;               /* 接近黑色，不用默认蓝色，更像品牌字 */
-}
-
-/* ---------- 首页搜索框 ---------- */
-.search-form {
-    display: flex;         /* 让输入框、按钮、清除链接排成一行 */
-    gap: 8px;              /* 元素之间留 8px 间隙 */
-    align-items: center;
-    margin: 1rem 0;
-}
-
-.search-form input[type="search"] {
-    flex: 1;               /* 输入框占满剩余空间，按钮保持自身宽度 */
-    padding: 8px 10px;
-    font-size: 16px;
-    border: 1px solid #ccc;
-    border-radius: 6px;
-    box-sizing: border-box;
-}
-
-.search-form button {
-    padding: 8px 18px;
-    font-size: 16px;
-    color: #fff;
-    background: #2563eb;
-    border: 0;
-    border-radius: 6px;
-    cursor: pointer;
-    white-space: nowrap;   /* 按钮文字不要换行 */
-}
-
-.search-form button:hover {
-    background: #1d4ed8;
-}
-
-.clear-link {
-    font-size: 15px;
-    color: #666;
-}
-
-/* 搜索结果的提示文案 */
-.hint {
-    color: #666;
-    font-size: 15px;
-}
-
-/* ---------- 分页导航 ---------- */
-.pagination {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    margin-top: 2rem;
-    font-size: 16px;
-}
-
-.pagination .page-info {
-    color: #666;
-    font-size: 15px;
-}
-
-/* 不可点击的"上一页/下一页"：变灰并禁用手型光标，暗示到这里就没了 */
-.pagination .disabled {
-    color: #bbb;
-    cursor: not-allowed;
-}
-
-/* ---------- 后台表单 ---------- */
-.form {
-    margin: 1rem 0 2rem;
-}
-
-.form label {
-    display: block;        /* 每个字段独占一行，不要挤在一起 */
-    margin-bottom: 12px;
-    font-size: 16px;
-}
-
-.form input,
-.form textarea {
-    display: block;        /* 输入框也独占一行，铺满宽度 */
-    width: 100%;
-    margin-top: 6px;
-    padding: 8px 10px;
-    font-size: 16px;
-    font-family: inherit;  /* 让输入框用和正文一样的字体，否则默认是等宽字体 */
-    border: 1px solid #ccc;
-    border-radius: 6px;
-    box-sizing: border-box; /* 让 padding 算进 100% 宽度里，不然会超出容器 */
-}
-
-.form button {
-    padding: 8px 20px;
-    font-size: 16px;
-    color: #fff;
-    background: #2563eb;
-    border: 0;
-    border-radius: 6px;
-    cursor: pointer;       /* 鼠标移上去变成小手，暗示可点击 */
-}
-
-.form button:hover {
-    background: #1d4ed8;
-}
-
-/* ---------- 后台书籍列表表格 ---------- */
-.admin-table {
-    width: 100%;
-    border-collapse: collapse;  /* 合并相邻边框，否则表格线会显示成两条 */
-    font-size: 16px;
-}
-
-.admin-table th,
-.admin-table td {
-    padding: 8px 10px;
-    border-bottom: 1px solid #eee;
-    text-align: left;
-}
-
-.admin-table th {
-    background: #f7f7f7;
-}
-
-/* ---------- 页头导航链接 ---------- */
-.nav-link {
-    margin-left: 16px;
-    font-size: 15px;
-    color: #2563eb;
+    color: var(--accent);
     text-decoration: none;
 }
 
-/* ---------- 我的书架 ---------- */
-.shelf-item {
-    display: flex;                 /* 书架条目也是"封面 + 信息"横向布局 */
-    gap: 14px;
-    align-items: flex-start;
-    padding-bottom: 12px;
-    margin-bottom: 12px;
-    border-bottom: 1px solid #eee;
+/* 正文里的链接悬停才出现下划线（常驻下划线是"网页 2003"最主要的来源） */
+main a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
 }
 
-html[data-reader-theme="dark"] .shelf-item {
-    border-bottom-color: #3a3a3a;
+/* 页面主标题：左侧一道墨绿短竖线，成本极低但立刻有"编排感" */
+.section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
 }
 
-.shelf-author,
-.shelf-status {
-    font-size: 15px;
-    color: #666;
+.section-title::before {
+    content: "";
+    width: 3px;
+    height: 1.05em;
+    background: var(--accent);
+    border-radius: 2px;
 }
 
-html[data-reader-theme="dark"] .shelf-author,
-html[data-reader-theme="dark"] .shelf-status {
-    color: #9a9a9a;
+
+/* =====================================================================
+   4. 页头导航
+   ===================================================================== */
+.site-header {
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
 }
 
-.shelf-progress {
-    font-size: 15px;
+.header-inner {
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    gap: 24px;
 }
 
-/* 让表单和周围文字待在同一行，不要独占整行 */
+/* 站点名：衬线 + 字距，做成"书名 / 招牌"的样子 */
+.brand {
+    font-family: var(--font-serif);
+    font-size: 1.35rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+.brand:hover {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.site-nav {
+    display: flex;
+    gap: 4px;
+}
+
+/* 导航项做成胶囊：悬停才出现浅底，默认只有文字 */
+.nav-link {
+    padding: 7px 12px;
+    border-radius: var(--radius-pill);
+    font-size: 0.95rem;
+    color: var(--ink-soft);
+    white-space: nowrap;
+}
+
+.nav-link:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+    text-decoration: none;
+}
+
+/* 当前所在页：底色 + 墨绿字 + 加粗，用户随时知道自己在哪 */
+.nav-link.is-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+/* 右侧用户区推到最右 */
+.header-user {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.nav-user {
+    font-size: 0.9rem;
+    color: var(--ink-faint);
+    padding: 0 4px;
+}
+
+.nav-logout {
+    display: inline-flex;
+}
+
+/* 把按钮做成"文字"：用于退出登录、移出书架这类轻量、不该抢戏的操作 */
+button.link-button {
+    padding: 7px 10px;
+    font: inherit;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+    background: none;
+    border: 0;
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+}
+
+button.link-button:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* 危险操作（删除）用砖红，和普通操作区分，减少误点 */
+button.link-button.danger {
+    color: var(--danger);
+}
+
+button.link-button.danger:hover {
+    background: rgba(179, 64, 44, 0.1);
+    color: var(--danger);
+}
+
+/* 让表单待在文字行里，不独占整行（"移出书架""退出登录"用） */
 .inline-form {
     display: inline;
     margin: 0;
 }
 
-/* 把按钮做成"文字链接"的样子：用于"移出书架"这类轻量操作 */
-button.link-button {
-    padding: 0;
-    font-size: 15px;
-    color: #2563eb;
-    background: none;
+
+/* =====================================================================
+   5. 通用控件
+   ===================================================================== */
+
+/* ---- 按钮基准 ----
+   优先级说明：这里只用 `main button`（0,0,2），
+   下面 .search-form button / .form button / .reader-toolbar button 都是
+   （0,1,1）以上，能正常覆盖，不需要 !important。 */
+main button {
+    padding: 9px 20px;
+    font: inherit;
+    font-size: 0.95rem;
+    color: #fff;
+    background: var(--accent);
     border: 0;
-    text-decoration: underline;
+    border-radius: var(--radius);
     cursor: pointer;
+    transition: background-color 0.15s ease;
 }
 
-/* ---------- 书籍列表项 ---------- */
-.book-item {
-    display: flex;                 /* 封面在左、文字在右，并排显示 */
-    gap: 14px;                     /* 封面和文字之间留 14px */
+main button:hover {
+    background: var(--accent-hover);
+}
+
+/* ---- 输入框基准 ---- */
+input[type="text"],
+input[type="search"],
+input[type="password"],
+input[type="email"],
+textarea {
+    font: inherit;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input:focus,
+textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    /* 3px 的浅色光环代替浏览器默认的粗蓝框 */
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* 占位符不要抢正文的颜色 */
+::placeholder {
+    color: var(--ink-faint);
+}
+
+/* ---- 提示条 ----
+   三种语义色：红（错）/ 绿（成）/ 黄虚线（调试）。
+   统一做成"左侧一道实线 + 淡底"，比整块高饱和底色安静得多。 */
+.form-error,
+.form-ok,
+.dev-box {
+    max-width: 420px;
+    padding: 10px 14px;
+    font-size: 0.9rem;
+    border-radius: var(--radius);
+}
+
+.form-error {
+    color: #8f2c1d;
+    background: #fdf1ee;
+    border: 1px solid #f3cfc7;
+    border-left: 3px solid var(--danger);
+}
+
+.form-ok {
+    color: #235c46;
+    background: #edf7f1;
+    border: 1px solid #cbe6d8;
+    border-left: 3px solid var(--accent);
+}
+
+/* 调试专用块：故意做得"不像正式提示"，免得有人以为生产本该这样 */
+.dev-box {
+    max-width: 520px;
+    color: #7a4a12;
+    background: #fdf7e8;
+    border: 1px dashed #d9a441;
+    word-break: break-all;   /* 重置链接很长，不换行会把布局撑破 */
+}
+
+html[data-reader-theme="dark"] .form-error {
+    color: #f0a394;
+    background: #2b1e1b;
+    border-color: #4a2d27;
+}
+
+html[data-reader-theme="dark"] .form-ok {
+    color: #9ed3b9;
+    background: #1d2622;
+    border-color: #2d4238;
+}
+
+html[data-reader-theme="dark"] .dev-box {
+    color: #e0c184;
+    background: #262117;
+    border-color: #5c4a24;
+}
+
+/* ---- 说明文字 ---- */
+.hint {
+    font-size: 0.88rem;
+    color: var(--ink-soft);
+}
+
+/* ---- 空状态 ----
+   没有内容时也要"看起来是设计过的"：虚线框 + 居中提示。 */
+.empty-state {
+    padding: 56px 24px;
+    text-align: center;
+    color: var(--ink-soft);
+    font-size: 0.95rem;
+    background: var(--surface);
+    border: 1px dashed var(--line);
+    border-radius: var(--radius-l);
+}
+
+.empty-state p {
+    margin: 0;
+}
+
+/* 空状态里如果放了主标题（404 页），让竖线与文字整体居中 */
+.empty-state .section-title {
+    justify-content: center;
+    margin: 0 0 8px;
+    font-size: 1.3rem;
+}
+
+/* 404 页：给个上限宽度，别让一句"不存在"横在一整屏中间 */
+.not-found {
+    max-width: 520px;
+    margin: 40px auto 0;
+}
+
+/* 404 的标题是整块居中，左边再竖一根线会显得像错位，这里去掉 */
+.not-found .section-title::before {
+    display: none;
+}
+
+
+/* =====================================================================
+   6. 首页
+   ===================================================================== */
+
+/* ---- 开场区 ----
+   一块"题签"：大衬线标题 + 一句说明，下面一条细线收住。
+   它给整个页面定调，也让首屏不是"直接从搜索框开始"那种工具感。 */
+.hero {
+    padding: 4px 0 26px;
+    margin: 0 0 28px;
+    border-bottom: 1px solid var(--line);
+}
+
+.hero h1 {
+    margin: 0 0 6px;
+    font-size: 2.15rem;
+    letter-spacing: 0.06em;
+}
+
+.hero p {
+    margin: 0;
+    font-size: 0.95rem;
+    color: var(--ink-soft);
+}
+
+/* ---- 搜索 ---- */
+.search-form {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin: 0 0 28px;
+}
+
+.search-form input[type="search"] {
+    flex: 1;                 /* 输入框吃掉剩余宽度，按钮保持自身宽度 */
+    height: 46px;
+    padding: 0 16px;
+    font-size: 0.95rem;
+}
+
+.search-form button {
+    height: 46px;
+    padding: 0 24px;
+    font-size: 0.95rem;
+    color: #fff;
+    background: var(--accent);
+    border: 0;
+    border-radius: var(--radius);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.search-form button:hover {
+    background: var(--accent-hover);
+}
+
+.clear-link {
+    font-size: 0.88rem;
+    color: var(--ink-faint);
+    white-space: nowrap;
+}
+
+/* ---- 继续阅读卡片 ----
+   首页最重要的一块：左侧 3px 墨绿竖条 + 纸面底色，
+   靠"一道线"和下面的列表区分开，不用整块彩色背景。 */
+.resume-card {
+    display: flex;
+    gap: 18px;
     align-items: flex-start;
-    border-bottom: 1px solid #eee;  /* 每本书之间用浅色分隔线区隔 */
-    padding-bottom: 12px;
-    margin-bottom: 12px;
+    padding: 18px 20px;
+    margin-bottom: 36px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-sm);
 }
 
-/* 文字区域占满剩余宽度，并允许它在窄屏下收缩（min-width:0 是 flex 布局的老坑：
-   不加的话长英文单词/长 URL 会把整个容器撑破，挤掉旁边的封面） */
+.resume-meta {
+    flex: 1;
+    min-width: 0;            /* flex 布局老坑：不加长标题会把卡片撑破 */
+}
+
+/* "继续阅读"做成小字标签：拉开字距，像目录上的小标题 */
+.resume-label {
+    margin: 0 0 6px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    color: var(--accent);
+}
+
+.resume-meta h3 {
+    margin: 0 0 6px;
+    font-size: 1.25rem;
+}
+
+.resume-meta h3 a {
+    color: var(--ink);
+}
+
+.resume-chapter {
+    margin: 0 0 10px;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+}
+
+/* "第 3 / 8 章 · 38%" 这类补充信息 */
+.resume-count {
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+}
+
+/* ---- 进度条 ----
+   外框 5px 高，内条宽度由模板里的内联 style="width: 38%" 决定 */
+.progress-bar {
+    height: 5px;
+    margin-bottom: 14px;
+    overflow: hidden;
+    background: var(--accent-soft);
+    border-radius: var(--radius-pill);
+}
+
+.progress-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+}
+
+/* "接着读 →" / "继续阅读 →"：胶囊主按钮 */
+.btn-continue {
+    display: inline-block;
+    padding: 8px 18px;
+    font-size: 0.9rem;
+    color: #fff;
+    background: var(--accent);
+    border-radius: var(--radius-pill);
+}
+
+.btn-continue:hover {
+    background: var(--accent-hover);
+    text-decoration: none;
+}
+
+/* ---- 书籍列表（列表式：一行一本）---- */
+.book-list {
+    display: grid;
+    gap: 2px;
+}
+
+.book-item {
+    display: flex;
+    gap: 18px;
+    align-items: flex-start;
+    padding: 18px 16px;
+    border-bottom: 1px solid var(--line);
+    border-radius: var(--radius);
+    transition: background-color 0.15s ease;
+}
+
+.book-item:last-child {
+    border-bottom: 0;
+}
+
+/* 悬停时整行浮起（换成纸面亮色），同时书名变墨绿 —— 双重反馈但都不刺眼 */
+.book-item:hover {
+    background: var(--surface);
+}
+
 .book-meta,
 .shelf-meta,
 .book-head-info {
@@ -342,279 +668,665 @@ button.link-button {
     min-width: 0;
 }
 
-/* 列表里的书名不需要那么大，避免占掉太多首屏空间 */
-.book-item h3 {
+.book-meta h3 {
     margin: 0 0 6px;
     font-size: 1.15rem;
 }
 
-.book-item p {
-    margin: 4px 0;
-    font-size: 15px;
+.book-meta h3 a {
+    color: var(--ink);
 }
 
-/* ---------- 封面图 ---------- */
-/* 三种尺寸统一用 aspect-ratio 锁定 3:4 比例，
-   这样即使原图是横图也不会把列表撑得高低不齐 */
+.book-item:hover .book-meta h3 a {
+    color: var(--accent);
+}
+
+/* 作者行 */
+.book-meta p {
+    margin: 0 0 6px;
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+}
+
+/* 简介：最多两行，超出用省略号，避免长短不一的书把列表撑得参差 */
+.book-meta p:last-of-type {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-bottom: 0;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+    line-height: 1.7;
+}
+
+/* ---- 封面 ---- */
 .cover {
     display: block;
-    aspect-ratio: 3 / 4;
-    object-fit: cover;             /* 图片按比例填满框，超出部分裁掉，不变形 */
-    border-radius: 6px;
-    background: #eee;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
-    flex-shrink: 0;                /* 别让 flex 把封面压扁 */
+    aspect-ratio: 3 / 4;      /* 锁 3:4，横图也不会把列表撑得高低不齐 */
+    object-fit: cover;
+    border-radius: var(--radius-s);
+    background: var(--line);
+    box-shadow: var(--shadow-sm);
+    flex-shrink: 0;           /* 别被 flex 压扁 */
 }
 
 .cover-md { width: 84px; }
 .cover-sm { width: 40px; border-radius: 4px; }
-.cover-lg { width: 140px; }
+.cover-lg { width: 150px; border-radius: 8px; }
 
-/* 没有封面时显示的占位色块：用渐变代替灰色，视觉上不至于太寡淡 */
+/* 没封面的占位块：浅纸底 + 深褐首字 + 左侧"书脊"阴影。
+   低饱和是刻意的 —— 一排书并列时，四块亮色会显得很廉价。 */
 .cover-placeholder {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 32px;
-    font-weight: 700;
-    color: #ffffff;
-    background: linear-gradient(135deg, #6b8cff, #2563eb);
-    user-select: none;             /* 这个字是装饰，别让用户能选中它 */
+    font-family: var(--font-serif);
+    font-weight: 600;
+    font-size: 30px;
+    color: var(--cover-ink);
+    background: linear-gradient(150deg, var(--cover-a), var(--cover-b));
+    box-shadow: inset 3px 0 0 var(--cover-spine), var(--shadow-sm);
+    user-select: none;         /* 这个字是装饰，别让用户能选中 */
 }
 
-.cover-sm.cover-placeholder { font-size: 18px; }
-.cover-lg.cover-placeholder { font-size: 52px; }
+.cover-sm.cover-placeholder { font-size: 16px; }
+.cover-lg.cover-placeholder { font-size: 46px; }
 
-/* 封面链接不要出现下划线，也不要吃掉 hover 效果 */
+/* 封面链接不要下划线、不要吃掉 flex 压缩规则 */
 .book-cover-link {
     text-decoration: none;
     flex-shrink: 0;
+    display: block;
 }
 
-/* ---------- 详情页头部：封面 + 信息 ---------- */
+/* ---- 分页 ---- */
+.pagination {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-top: 36px;
+    font-size: 0.9rem;
+}
+
+.pagination a {
+    padding: 8px 16px;
+    color: var(--ink-soft);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+}
+
+.pagination a:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    text-decoration: none;
+}
+
+.pagination .page-info {
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+}
+
+/* 到头了的那一端：变淡 + 禁用手型，暗示没路可走 */
+.pagination .disabled {
+    padding: 8px 16px;
+    color: var(--ink-faint);
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+
+/* =====================================================================
+   7. 详情页
+   ===================================================================== */
 .book-head {
     display: flex;
-    gap: 20px;
+    gap: 26px;
     align-items: flex-start;
-    margin-bottom: 1.5rem;
+    padding-bottom: 28px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--line);
 }
 
 .book-head h2 {
-    margin-top: 0;                 /* 去掉标题默认上边距，和封面顶部对齐 */
+    margin: 0 0 10px;
+    font-size: 2rem;
+    line-height: 1.3;
 }
 
-/* ---------- 编辑页里的"当前封面"预览 ---------- */
-.cover-field {
+.book-author {
+    margin: 0 0 14px;
+    font-size: 0.88rem;
+    color: var(--ink-faint);
+}
+
+.book-intro {
+    margin: 0 0 20px;
+    font-size: 0.95rem;
+    line-height: 1.85;
+    color: var(--ink-soft);
+}
+
+.shelf-status {
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+}
+
+/* ---- 目录 ----
+   一行一个章节，悬停出现浅底与右箭头（箭头用伪元素，不进入无障碍名，
+   这样"第一章"这类按链接名定位的用例不受影响）。 */
+.chapter-list {
+    display: grid;
+    gap: 2px;
+    margin: 14px 0 32px;
+}
+
+.chapter-item {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-top: 6px;
+    gap: 10px;
+    padding: 11px 14px;
+    font-size: 0.95rem;
+    color: var(--ink);
+    border-bottom: 1px solid var(--line);
+    border-radius: var(--radius-s);
 }
 
-.cover-field .hint {
-    font-size: 14px;
+.chapter-item:last-child {
+    border-bottom: 0;
 }
 
-/* 复选框不需要"独占一行还铺满宽度"那一套输入框样式 */
+.chapter-item::after {
+    content: "→";
+    margin-left: auto;
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+    opacity: 0;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.chapter-item:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.chapter-item:hover::after {
+    opacity: 1;
+    transform: translateX(2px);
+}
+
+
+/* =====================================================================
+   8. 阅读页
+   ===================================================================== */
+
+/* ---- 工具栏 ----
+   做成一条"随手可用"的工具条：滚到正文中段想调字号，它还在手边（sticky）。
+   宽度用 fit-content + 居中，而不是撑满整行 ——
+   撑满 + 大圆角会让它看起来像一个搜索框，抢正文的注意力。 */
+.reader-toolbar {
+    position: sticky;
+    top: 12px;
+    z-index: 6;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    padding: 8px 12px;
+    margin: 0 auto 32px;
+    font-size: 0.85rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-sm);
+}
+
+.reader-toolbar button {
+    padding: 4px 11px;
+    font-size: 0.82rem;
+    color: var(--ink-soft);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+}
+
+.reader-toolbar button:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: transparent;
+}
+
+/* 当前选中的背景主题：实心墨绿，一眼看出现在用的是哪个 */
+.reader-toolbar button.active {
+    color: #fff;
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+html[data-reader-theme="dark"] .reader-toolbar button.active {
+    color: #16211c;
+}
+
+.toolbar-label {
+    font-size: 0.78rem;
+    letter-spacing: 0.08em;
+    color: var(--ink-faint);
+}
+
+/* 竖线分隔"字号 / 背景 / 复位"三组 */
+.toolbar-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 6px;
+    background: var(--line);
+}
+
+/* ---- 章节标题 ---- */
+/* 阅读页三块（面包屑 / 标题 / 正文）统一用同一个列宽变量 --reading-w（见设计令牌）。
+   之前分别写 34em，看着好像一样，其实 em 是按各自字号算的：
+   正文 19px 得 646px、标题 25.6px 得 870px、面包屑更窄 —— 三块各偏一点，
+   整页就"歪"了。改成固定像素，一条竖线对齐到底。 */
+
+/* 面包屑：一行小字，把读者"钉"在这本书里，同时是回目录的入口。
+   用 --ink-faint 弱化，不抢正文标题的注意力。 */
+.reader-crumb {
+    max-width: var(--reading-w);
+    margin: 0 auto 4px;
+    font-size: 0.85rem;
+}
+
+.reader-crumb a {
+    color: var(--ink-faint);
+}
+
+.reader-crumb a:hover {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.reader-title {
+    margin: 8px auto 32px;
+    max-width: var(--reading-w);
+    font-size: 1.6rem;
+    text-align: center;
+}
+
+/* ---- 正文 ----
+   与标题同一列宽（--reading-w），长文本一行约 32 个汉字，最好读的宽度。
+   字号来自变量，reader.js 改 --reader-font-size 就能整体缩放。
+   注意 white-space: pre-line 负责把文本里的换行变成视觉换行，
+   配合模板里的 |safe 使用；千万不要把这里改成 pre（会丢掉自动换行）。 */
+.content {
+    max-width: var(--reading-w);
+    margin: 0 auto 40px;
+    font-family: var(--font-serif);
+    font-size: var(--reader-font-size, 19px);
+    line-height: 1.95;
+    letter-spacing: 0.01em;
+    color: var(--ink);
+    white-space: pre-line;
+}
+
+/* ---- 上一章 / 目录 / 下一章 ---- */
+.nav {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+    max-width: var(--reading-w);
+    margin: 8px auto 0;
+    padding-top: 28px;
+    border-top: 1px solid var(--line);
+}
+
+.nav a {
+    padding: 9px 20px;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+}
+
+.nav a:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    text-decoration: none;
+}
+
+
+/* =====================================================================
+   9. 书架
+   ===================================================================== */
+.shelf-item {
+    display: flex;
+    gap: 18px;
+    align-items: flex-start;
+    padding: 18px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.shelf-item:last-child {
+    border-bottom: 0;
+}
+
+.shelf-meta h3 {
+    margin: 0 0 6px;
+    font-size: 1.1rem;
+}
+
+.shelf-meta h3 a {
+    color: var(--ink);
+}
+
+.shelf-item:hover .shelf-meta h3 a {
+    color: var(--accent);
+}
+
+.shelf-author {
+    margin: 0 0 8px;
+    font-size: 0.85rem;
+    color: var(--ink-faint);
+}
+
+.shelf-progress {
+    margin: 0 0 8px;
+    font-size: 0.9rem;
+    color: var(--ink-soft);
+}
+
+/* 按钮和"移出书架"排成一行，中间留空隙 */
+.shelf-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin: 12px 0 0;
+}
+
+/* 放在这一行里的状态文字不要再带自己的下边距，否则会把按钮顶歪 */
+.shelf-actions .shelf-progress {
+    margin: 0;
+}
+
+
+/* =====================================================================
+   10. 后台
+   ===================================================================== */
+
+/* ---- 表单 ---- */
+.form {
+    display: grid;
+    gap: 18px;
+    max-width: 620px;
+    margin: 0 0 40px;
+    padding: 24px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-sm);
+}
+
+.form label {
+    display: block;
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+}
+
+/* 输入框独占一行、铺满容器 */
+.form input,
+.form textarea {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    padding: 10px 12px;
+    font-size: 0.95rem;
+    font-family: var(--font-sans);
+    box-sizing: border-box;
+}
+
+.form textarea {
+    min-height: 104px;
+    line-height: 1.7;
+    resize: vertical;        /* 只允许纵向拉伸，横向拉会把布局搞乱 */
+}
+
+.form button {
+    justify-self: start;     /* grid 里按钮不要拉满整行 */
+    padding: 10px 24px;
+    font-size: 0.95rem;
+    color: #fff;
+    background: var(--accent);
+    border: 0;
+    border-radius: var(--radius);
+    cursor: pointer;
+}
+
+.form button:hover {
+    background: var(--accent-hover);
+}
+
+/* 文件选择框：不要继承输入框那套内边距 */
+.form input[type="file"] {
+    padding: 8px;
+    background: var(--paper);
+    font-size: 0.9rem;
+}
+
+/* 浏览器自带的"选择文件"按钮是系统灰，和整站风格完全不搭。
+   用 ::file-selector-button 单独给它上色（不支持的极老浏览器会保持原样，不影响功能） */
+.form input[type="file"]::file-selector-button {
+    margin-right: 12px;
+    padding: 6px 14px;
+    font-size: 0.85rem;
+    font-family: var(--font-sans);
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-s);
+    cursor: pointer;
+}
+
+.form input[type="file"]::file-selector-button:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+/* 登录 / 注册这类"窄表单"：做成一张卡片，视觉上聚焦。
+   宽度跟上面的说明文字保持一致（100%），否则卡片会比标题窄一截，左边缘对不齐。 */
+.form-narrow {
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 24px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-sm);
+}
+
+/* 整页收窄 + 居中：
+   这类页面（登录/注册/找回密码/改密码/后台登录）只有一个表单，内容很少。
+   如果还按 940px 铺开，右边会空出一大片，标题和卡片也会一左一右错位。
+   :has() 让"父级"能根据里面有没有窄表单来变窄，不用给每个模板加包裹层。 */
+main:has(.form-narrow) {
+    max-width: 520px;
+}
+
+main:has(.form-narrow) > h2:first-child {
+    margin-bottom: 8px;
+}
+
+/* 复选框：不要"独占一行 + 铺满" */
 .checkbox-label {
     display: flex;
     align-items: center;
     gap: 8px;
+    font-weight: 500;
 }
 
 .checkbox-label input[type="checkbox"] {
-    width: auto;                   /* 覆盖 .form input 的 width:100% */
+    width: auto;
     margin: 0;
 }
 
-/* 文件选择框：只改内边距，别把 input 撑成整行高 */
-.form input[type="file"] {
-    padding: 6px;
-    background: #fafafa;
+/* 编辑页里的"当前封面"预览 */
+.cover-field {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
 }
 
-/* ---------- 后台表格里的操作列 ---------- */
+.cover-field .hint {
+    font-size: 0.85rem;
+}
+
+/* ---- 表格 ---- */
+.table-wrap {
+    overflow-x: auto;        /* 窄屏下横向滚动，不要把表格挤成艺术品 */
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+
+.admin-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.admin-table th {
+    padding: 12px 14px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    color: var(--ink-faint);
+    text-align: left;
+    white-space: nowrap;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+}
+
+.admin-table td {
+    padding: 12px 14px;
+    vertical-align: middle;
+    border-bottom: 1px solid var(--line);
+}
+
+.admin-table tr:last-child td {
+    border-bottom: 0;
+}
+
+.admin-table tr:hover td {
+    background: var(--accent-soft);
+}
+
 .admin-table td.actions {
-    white-space: nowrap;            /* 操作按钮不换行，避免"删除"被挤到下一行 */
+    white-space: nowrap;     /* 操作按钮不换行，避免"删除"被挤到下一行 */
 }
 
-.admin-table td.actions a,
+.admin-table td.actions a {
+    margin-right: 10px;
+    font-size: 0.85rem;
+}
+
 .admin-table td.actions form {
     margin-right: 10px;
 }
 
-/* 危险操作（删除）用红色，和普通链接区分开，减少误点 */
-button.link-button.danger {
-    color: #d92d20;
-}
-
-/* ---------- 后台登录页 ---------- */
-/* 登录表单不需要铺满整行，窄一点更聚焦 */
-.form-narrow {
-    max-width: 360px;
-}
-
-/* 登录失败的提示：红字 + 浅红底，比纯红字更容易被注意到 */
-.form-error {
-    max-width: 360px;
-    padding: 8px 12px;
-    font-size: 15px;
-    color: #b42318;
-    background: #fef3f2;
-    border: 1px solid #fda29b;
-    border-radius: 6px;
-}
-
-/* 操作成功的提示（阶段 17）：绿字 + 浅绿底，和 .form-error 形成对照，
-   用户不用读文字就能分辨"成了"还是"没成" */
-.form-ok {
-    max-width: 360px;
-    padding: 8px 12px;
-    font-size: 15px;
-    color: #05603a;
-    background: #ecfdf3;
-    border: 1px solid #a6f4c5;
-    border-radius: 6px;
-}
-
-/* 调试专用的信息块（阶段 17）：黄色，故意做得"不像正式提示"，
-   免得有人误以为生产环境本该这样 */
-.dev-box {
-    max-width: 520px;
-    padding: 10px 14px;
-    font-size: 14px;
-    color: #7a2e0e;
-    background: #fffaeb;
-    border: 1px dashed #fdb022;
-    border-radius: 6px;
-    word-break: break-all;   /* 链接很长，不换行会把布局撑破 */
-}
-
-/* 页头的"退出后台"按钮：跟导航链接同一行、同一个视觉层级 */
-.nav-logout {
-    margin-left: 16px;
-}
-
-.nav-logout button.link-button {
-    font-size: 15px;
-}
-
-/* ---------- 页头的当前用户（阶段 15 新增） ---------- */
-/* 用户名不做成链接：点它没有去处，做成链接只会让人误点 */
-.nav-user {
-    margin-left: 16px;
-    font-size: 15px;
-    color: #666;
-}
-
-/* 深色主题下 #666 太暗看不清，单独提亮 */
-html[data-reader-theme="dark"] .nav-user {
-    color: #aaa;
-}
-
-/* 登录/注册这一对按钮挨着放，不要被 margin-left 拉开 */
-.nav-user + .nav-logout {
-    margin-left: 4px;
+/* 表格 / 表单底下的"返回首页"这类收尾链接：离内容远一点，别贴着走 */
+main > p:last-child,
+main > p:has(> a[href="/"]) {
+    margin-top: 28px;
 }
 
 
-/* ---------- 继续阅读卡片 + 进度条（阶段 18 新增） ---------- */
-/* 首页顶部那张"上次读到哪"的卡片：复用书架的"封面 + 文字"横排布局 */
-.resume-card {
-    display: flex;
-    gap: 14px;
-    align-items: flex-start;
-    padding: 14px;
-    margin-bottom: 20px;
-    background: #f6f8ff;              /* 淡蓝底，一眼能和下面的普通列表区分开 */
-    border: 1px solid #dbe4ff;
-    border-radius: 8px;
+/* =====================================================================
+   11. 账号相关页面（登录 / 注册 / 找回 / 改密码）
+   ===================================================================== */
+/* 这几个页面共用 .form.form-narrow，上面已统一处理；
+   这里只补一处：表单下方的辅助链接（"忘记密码？""返回登录"）更安静一点。 */
+.form-narrow + p {
+    font-size: 0.88rem;
+    color: var(--ink-soft);
+    text-align: center;
 }
 
-/* "继续阅读"四个字做成小标签，而不是主标题 —— 主角应该是书名 */
-.resume-label {
-    margin: 0;
-    font-size: 13px;
-    letter-spacing: 1px;
-    color: #2563eb;
-}
 
-.resume-meta {
-    flex: 1;                          /* 占满封面之外的剩余宽度 */
-    min-width: 0;                     /* 配合 flex 防止长标题把卡片撑破 */
-}
+/* =====================================================================
+   12. 窄屏适配（手机 / 窄窗口）
+   ===================================================================== */
+@media (max-width: 720px) {
+    main {
+        padding: 28px 18px 64px;
+    }
 
-.resume-meta h3 {
-    margin: 4px 0 6px;
-}
+    .header-inner {
+        flex-wrap: wrap;      /* 导航太多就换行，不要横向挤出滚动条 */
+        gap: 6px 8px;
+        padding: 12px 16px;
+    }
 
-.resume-chapter {
-    margin: 0 0 8px;
-    font-size: 15px;
-}
+    /* 窄屏把字和左右内边距统一收小一档。
+       390px 宽的手机上，品牌名 + 导航 + 登录/注册刚好压在一行里；
+       不收的话"登录/注册"会单独掉到第二行，页头白高出一截。 */
+    .brand {
+        font-size: 1.05rem;
+    }
 
-/* "第 3 / 8 章 · 38%" 这类补充信息：比正文小一号、颜色淡一点 */
-.resume-count {
-    font-size: 14px;
-    color: #666;
-}
+    .site-nav {
+        gap: 2px;
+    }
 
-/* 进度条外框：高度固定，宽度由父容器决定 */
-.progress-bar {
-    height: 6px;
-    margin-bottom: 10px;
-    overflow: hidden;                 /* 让内部色条被圆角裁掉 */
-    background: #e5e7eb;
-    border-radius: 3px;
-}
+    .nav-link {
+        padding: 6px 8px;
+        font-size: 0.85rem;
+    }
 
-/* 进度条内条：宽度由内联 style="width: 38%" 决定 */
-.progress-bar > span {
-    display: block;
-    height: 100%;
-    background: #2563eb;
-    border-radius: 3px;
-}
+    .header-user {
+        gap: 2px;
+        font-size: 0.85rem;
+    }
 
-/* "接着读 →" / "继续阅读 →" 按钮：做得像按钮，但本质是链接 */
-.btn-continue {
-    display: inline-block;
-    padding: 6px 14px;
-    font-size: 15px;
-    color: #fff;
-    background: #2563eb;
-    border-radius: 4px;
-    text-decoration: none;
-}
+    .header-user .nav-link {
+        padding: 6px 6px;
+    }
 
-.btn-continue:hover {
-    background: #1d4ed8;
-}
+    h2 {
+        font-size: 1.4rem;
+    }
 
-/* 书架上按钮和"移出书架"那一行之间的间距 */
-.shelf-actions {
-    margin: 6px 0;
-}
+    .book-head {
+        gap: 16px;
+    }
 
-/* 深色主题下这些浅色底会晃眼，单独换一套 */
-html[data-reader-theme="dark"] .resume-card {
-    background: #23262e;
-    border-color: #3a4050;
-}
+    .book-head h2 {
+        font-size: 1.5rem;
+    }
 
-html[data-reader-theme="dark"] .resume-label {
-    color: #7ea2ff;
-}
+    .cover-lg {
+        width: 108px;
+    }
 
-html[data-reader-theme="dark"] .resume-count {
-    color: #9a9a9a;
-}
+    /* 窄屏时简介多放一行，信息比整齐更重要 */
+    .book-meta p:last-of-type {
+        -webkit-line-clamp: 3;
+    }
 
-html[data-reader-theme="dark"] .progress-bar {
-    background: #3a3a3a;
-}
+    .content {
+        max-width: 100%;
+    }
 
-html[data-reader-theme="dark"] .progress-bar > span,
-html[data-reader-theme="dark"] .btn-continue {
-    background: #3b6fd4;
+    /* 工具栏在窄屏不要吸顶（会占掉半屏） */
+    .reader-toolbar {
+        position: static;
+    }
 }

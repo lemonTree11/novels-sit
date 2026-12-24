@@ -18,52 +18,68 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
+    {# 阶段 19 补上：没有 viewport 的话，手机上整页会缩成"缩小版桌面网页"，
+       字号小到看不清。这一行是移动端适配的前提。 #}
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     {# 标题块：子模板可以覆盖它，比如详情页显示书名。没覆盖就用默认值"书籍阅读" #}
     <title>{% block title %}mini读书{% endblock %} - mini读书</title>
     {# /static/... 对应 main.py 里挂载的静态目录 #}
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-    <header>
-        {# 站点品牌名：点它任何页面都能回首页 #}
-        <a href="/" class="brand">mini读书</a>
-        {# 我的书架：游客存 Cookie，登录后存数据库 #}
-        <a href="/shelf" class="nav-link">我的书架</a>
-        {# 后台入口：站内导航，方便随时新增内容。
-           未登录点进去会被中间件转到登录页，这是正常流程 #}
-        <a href="/admin" class="nav-link">后台管理</a>
+    {#
+      页头（阶段 19 重做结构）：外面一层 .site-header 负责"横贯整屏的底线"，
+      里面 .header-inner 负责"和正文一样的 940px 对齐"。
+      分两层才能让分隔线横贯全屏、内容却居中，这是最常见的一种页头做法。
 
-        {#
-          读者身份区（阶段 15 新增）：登录了显示用户名 + 退出，没登录显示登录/注册。
+      导航高亮：用 request.url.path 判断当前在哪一页，给链接加 is-active。
+      这只是"表现层"的提示，和权限无关（后台能不能进仍由中间件决定）。
+    #}
+    <header class="site-header">
+        <div class="header-inner">
+            {# 站点品牌名：点它任何页面都能回首页 #}
+            <a href="/" class="brand">mini读书</a>
 
-          判断依据是 current_user —— 由 main.py 的 render() 统一注入到每个页面的上下文。
-          ⚠️ 和下面后台的判断一样：这里只影响"显示什么"，不负责安全。
-             真正决定"能不能看别人的书架"的是 main.py 里对 Cookie 的验签逻辑。
-        #}
-        {% if current_user %}
-            <span class="nav-user">你好，{{ current_user.username }}</span>
-            {# 阶段 17：账号设置入口。只对登录用户显示 #}
-            <a href="/account/password" class="nav-link">修改密码</a>
-            <form method="post" action="/logout" class="inline-form nav-logout">
-                <button type="submit" class="link-button">退出登录</button>
-            </form>
-        {% else %}
-            <a href="/login" class="nav-link">登录</a>
-            <a href="/register" class="nav-link">注册</a>
-        {% endif %}
+            <nav class="site-nav">
+                {# 我的书架：游客存 Cookie，登录后存数据库 #}
+                <a href="/shelf"
+                   class="nav-link {% if request.url.path == '/shelf' %}is-active{% endif %}">我的书架</a>
+                {# 后台入口：未登录点进去会被中间件转到登录页，这是正常流程 #}
+                <a href="/admin"
+                   class="nav-link {% if request.url.path.startswith('/admin') %}is-active{% endif %}">后台管理</a>
+            </nav>
 
-        {#
-          只有已登录后台时才显示"退出后台"按钮。
-          ⚠️ 这里的判断只影响"显不显示"，不负责安全：
-             Cookie 由用户控制，谁都能手动塞一个假的进来让按钮出现。
-             真正的权限校验在 main.py 的 admin_guard 中间件里，
-             模板永远只是"表现层"。
-        #}
-        {% if request.cookies.get("mini_admin") %}
-            <form method="post" action="/admin/logout" class="inline-form nav-logout">
-                <button type="submit" class="link-button">退出后台</button>
-            </form>
-        {% endif %}
+            {#
+              读者身份区：登录了显示用户名 + 修改密码 + 退出，没登录显示登录/注册。
+              判断依据是 current_user —— 由 main.py 的 render() 统一注入。
+              ⚠️ 这里只影响"显示什么"，不负责安全。
+            #}
+            <div class="header-user">
+                {% if current_user %}
+                    <span class="nav-user">你好，{{ current_user.username }}</span>
+                    <a href="/account/password"
+                       class="nav-link {% if request.url.path == '/account/password' %}is-active{% endif %}">修改密码</a>
+                    <form method="post" action="/logout" class="inline-form nav-logout">
+                        <button type="submit" class="link-button">退出登录</button>
+                    </form>
+                {% else %}
+                    <a href="/login"
+                       class="nav-link {% if request.url.path == '/login' %}is-active{% endif %}">登录</a>
+                    <a href="/register"
+                       class="nav-link {% if request.url.path == '/register' %}is-active{% endif %}">注册</a>
+                {% endif %}
+
+                {#
+                  只有已登录后台时才显示"退出后台"按钮。
+                  ⚠️ 同样只是"显不显示"，真正的权限校验在 admin_guard 中间件里。
+                #}
+                {% if request.cookies.get("mini_admin") %}
+                    <form method="post" action="/admin/logout" class="inline-form nav-logout">
+                        <button type="submit" class="link-button">退出后台</button>
+                    </form>
+                {% endif %}
+            </div>
+        </div>
     </header>
 
     <main>

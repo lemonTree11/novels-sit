@@ -15,7 +15,7 @@
 {% block title %}后台管理{% endblock %}
 
 {% block content %}
-<h2>后台管理</h2>
+<h2 class="section-title">后台管理</h2>
 
 <h3>新增书籍</h3>
 {#
@@ -51,8 +51,15 @@
 
 {# books 为空时给个提示 #}
 {% if not books %}
-    <p>还没有书籍，用上面的表单添加一本吧。</p>
+    <div class="empty-state">
+        <p>还没有书籍，用上面的表单添加一本吧。</p>
+    </div>
 {% else %}
+    {#
+      .table-wrap 是给表格套的可横向滚动容器。
+      表格列多的时候，窄屏（手机）会撑破页面，让容器自己滚比让整页横向滚动好得多。
+    #}
+    <div class="table-wrap">
     <table class="admin-table">
         <thead>
             <tr>
@@ -95,6 +102,7 @@
         {% endfor %}
         </tbody>
     </table>
+    </div>
 {% endif %}
 
 <p><a href="/">← 返回前台首页</a></p>

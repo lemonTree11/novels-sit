@@ -19,7 +19,7 @@
 {% block title %}我的书架{% endblock %}
 
 {% block content %}
-<h2>我的书架{% if count %}（{{ count }} 本）{% endif %}</h2>
+<h2 class="section-title">我的书架{% if count %}（{{ count }} 本）{% endif %}</h2>
 
 {# 游客提示：告诉他"再走一步就能跨设备"，这比单纯弹出登录框更容易被接受 #}
 {% if not current_user %}
@@ -30,7 +30,9 @@
 {% endif %}
 
 {% if not entries %}
-    <p>书架还是空的。去<a href="/">首页</a>找本书，在详情页点「加入书架」就会出现在这里。</p>
+    <div class="empty-state">
+        <p>书架还是空的。去<a href="/">首页</a>找本书，在详情页点「加入书架」就会出现在这里。</p>
+    </div>
 {% else %}
     {% for item in entries %}
         <div class="shelf-item">
@@ -52,18 +54,22 @@
                         <span class="resume-count">（第 {{ item.info.index }} / {{ item.info.total }} 章 · {{ item.info.percent }}%）</span>
                     </p>
                     <div class="progress-bar"><span style="width: {{ item.info.percent }}%"></span></div>
-                    <p class="shelf-actions">
+                    <div class="shelf-actions">
                         <a class="btn-continue" href="/read/{{ item.info.chapter_id }}">继续阅读 →</a>
-                    </p>
+                        {# 移出书架用 POST：会改数据，不能用 GET 链接（否则被预加载/爬虫误触发） #}
+                        <form method="post" action="/shelf/{{ item.book.id }}/remove" class="inline-form">
+                            <button type="submit" class="link-button">移出书架</button>
+                        </form>
+                    </div>
                 {% else %}
-                    {# 收藏了但还没读过 #}
-                    <p class="shelf-progress">还没开始读</p>
+                    {# 收藏了但还没读过：没有进度条可画，只留一行状态 + 移出按钮 #}
+                    <div class="shelf-actions">
+                        <p class="shelf-progress">还没开始读</p>
+                        <form method="post" action="/shelf/{{ item.book.id }}/remove" class="inline-form">
+                            <button type="submit" class="link-button">移出书架</button>
+                        </form>
+                    </div>
                 {% endif %}
-
-                {# 移出书架用 POST：会改数据，不能用 GET 链接（否则被预加载/爬虫误触发） #}
-                <form method="post" action="/shelf/{{ item.book.id }}/remove" class="inline-form">
-                    <button type="submit" class="link-button">移出书架</button>
-                </form>
             </div>
         </div>
     {% endfor %}

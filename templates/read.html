@@ -45,7 +45,14 @@
     <button type="button" id="reader-reset" title="恢复默认字号和背景">复位</button>
 </div>
 
-<h2>{{ chapter.title }}</h2>
+{#
+  面包屑：告诉读者"我在哪本书里"，同时给出回目录的入口。
+  文字用书名本身，不写"目录"两个字 —— 页面底部的导航里已经有一个
+  叫「目录」的链接，E2E 用例按名字找它；这里再出现一次会造成同名多匹配。
+#}
+<nav class="reader-crumb"><a href="/book/{{ book.id }}">‹ {{ book.title }}</a></nav>
+
+<h2 class="reader-title">{{ chapter.title }}</h2>
 
 {#
    |safe 是 Jinja2 的过滤器，含义是"这段内容不要做 HTML 转义，原样输出"。

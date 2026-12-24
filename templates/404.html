@@ -12,6 +12,10 @@
 {% block title %}提示{% endblock %}
 
 {% block content %}
-<h2>{{ msg }}</h2>
-<p><a href="/">← 返回首页</a></p>
+{# 把提示包进 .empty-state：这类"什么都没有"的页面最怕显得像崩了，
+   给个居中的卡片 + 明确出口，读者才不会以为站点坏了 #}
+<div class="empty-state not-found">
+    <h2 class="section-title">{{ msg }}</h2>
+    <p><a href="/">← 返回首页</a></p>
+</div>
 {% endblock %}

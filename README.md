@@ -24,6 +24,7 @@
 - 持续集成：GitHub Actions 每次 push 自动跑两个 job（接口用例 / 端到端用例），失败时上传 Playwright 现场
 - 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
 - 可上 HTTPS：`deploy/enable-https.sh` 一条命令签 Let's Encrypt 证书，HTTP 全量 301 跳转、HSTS 与安全头，**Cookie 按协议自动加 Secure**
+- 界面：主题「纸感书房」——纸色底 + 衬线标题 + 单一墨绿强调色，列表式首页；颜色/字号/间距全部收进 CSS 设计令牌，四种阅读主题只覆盖变量（`static/style.css` 开头有完整的设计规划注释）
 
 ## 本地运行
 

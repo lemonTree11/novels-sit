@@ -20,9 +20,12 @@
 <div class="book-head">
     {{ cover_img(book, "lg") }}
     <div class="book-head-info">
+        {# ⚠️ 这一页只能有这一个 <h2>，且文本必须正好是书名：
+           E2E 用例用 page.locator("h2").to_have_text(书名) 断言，
+           多一个 h2 就等于多个匹配，断言会直接失败。 #}
         <h2>{{ book.title }}</h2>
-        <p>作者：{{ book.author }}</p>
-        <p>{{ book.intro }}</p>
+        <p class="book-author">作者：{{ book.author }}</p>
+        <p class="book-intro">{{ book.intro }}</p>
 
         {#
           加入书架：
@@ -43,14 +46,23 @@
 
 {# 章节列表（目录）。注意它已经回到 book-head 外面了，占满整行宽度 #}
 <h3>目录</h3>
+{#
+  目录改成"一行一章"的列表：每行有分隔线、悬停变色、右侧小箭头。
+  箭头是用 CSS 的 ::after 画出来的伪元素，不是文字内容 ——
+  这样屏幕阅读器读到的链接名仍然是章节名本身，不会被箭头字符污染。
+#}
+<div class="chapter-list">
 {% for c in chapters %}
     {# 每个章节一个链接，指向阅读页 /read/{chapter_id} #}
-    <div><a href="/read/{{ c.id }}">{{ c.title }}</a></div>
+    <a class="chapter-item" href="/read/{{ c.id }}">{{ c.title }}</a>
 {% endfor %}
+</div>
 
 {# 书里还没有章节时的提示 #}
 {% if not chapters %}
-    <p>这本书还没有章节内容。</p>
+    <div class="empty-state">
+        <p>这本书还没有章节内容。</p>
+    </div>
 {% endif %}
 
 <p><a href="/">← 返回首页</a></p>

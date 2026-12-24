@@ -24,6 +24,18 @@
 {% block content %}
 
 {#
+  首页开场区（阶段 19 新增）：一句站点说明。
+  只在"没在搜索"时显示 —— 搜索结果页的焦点是结果本身，上面再压一块大标题
+  会让用户多滚一次屏，纯属添乱。
+#}
+{% if not keyword %}
+    <section class="hero">
+        <h1>mini读书</h1>
+        <p>一个手写的迷你阅读站 —— 挑一本，从目录进去就能读。</p>
+    </section>
+{% endif %}
+
+{#
   搜索表单：
     method="get"  —— 搜索是"读取"操作，用 GET；
                      GET 的好处是关键字会出现在 URL 里（/?q=java），可以收藏、分享
@@ -72,8 +84,14 @@
 </div>
 {% endif %}
 
-<h2>书籍列表</h2>
+<h2 class="section-title">书籍列表</h2>
 
+{#
+  .book-list 只是"列表容器"：它负责条目之间的间距，
+  单条的样式仍由 .book-item 负责。
+  这样写完，将来想换成两列网格，只改 .book-list 一条规则即可。
+#}
+<div class="book-list">
 {# 遍历书籍列表：b 是每一轮的 Book 对象 #}
 {# 如果 books 是空列表，这个 for 循环一次都不会执行 #}
 {% for b in books %}
@@ -91,14 +109,18 @@
         </div>
     </div>
 {% endfor %}
+</div>
 
 {# 空状态：区分"库里没书"和"搜不到"两种情况，提示语不一样 #}
+{# 外面套 .empty-state，让"没有内容"也像一块设计好的区域，而不是一行孤零零的字 #}
 {% if not books %}
-    {% if keyword %}
-        <p>没有找到和「{{ keyword }}」相关的书籍，换个关键字试试。</p>
-    {% else %}
-        <p>还没有书籍，先运行 init_data.py 插入测试数据吧。</p>
-    {% endif %}
+    <div class="empty-state">
+        {% if keyword %}
+            <p>没有找到和「{{ keyword }}」相关的书籍，换个关键字试试。</p>
+        {% else %}
+            <p>还没有书籍，先运行 init_data.py 插入测试数据吧。</p>
+        {% endif %}
+    </div>
 {% endif %}
 
 {# ---------------------------- 分页导航 ---------------------------- #}
