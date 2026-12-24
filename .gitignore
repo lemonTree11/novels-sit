@@ -37,3 +37,8 @@ deploy/supervisor.sock
 deploy/supervisord.runtime.conf
 deploy/supervisord.log
 deploy/supervisord.pid
+
+# 证书：私钥绝对不能进仓库（自签证书只用于本地/练习机验证）
+deploy/certs/
+*.pem
+*.key
