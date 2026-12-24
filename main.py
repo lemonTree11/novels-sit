@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -32,7 +33,17 @@ from sqlalchemy.orm import Session
 
 # 从 models.py 导入：get_db 是数据库会话依赖，Book / Chapter 是两张表的模型类
 # 阶段 15 又多了三张表：User（账号）/ ShelfItem（书架）/ ReadingProgress（阅读进度）
-from models import get_db, Book, Chapter, User, ShelfItem, ReadingProgress
+# 阶段 16 再加一张：LoginThrottle（登录失败计数）
+from models import (
+    get_db,
+    Book,
+    Chapter,
+    User,
+    ShelfItem,
+    ReadingProgress,
+    LoginThrottle,
+    utcnow,
+)
 
 # ---------------------------------------------------------------------------
 # 基础路径
@@ -425,6 +436,7 @@ def render(
     context: dict | None = None,
     user: User | None = None,
     status_code: int = 200,
+    headers: dict | None = None,
 ):
     """
     统一的页面渲染函数，包一层 templates.TemplateResponse。
@@ -437,13 +449,119 @@ def render(
       包一层之后，current_user 由这里统一注入，模板里永远能直接用它。
 
     参数 user：由路由先算好传进来（路由本来就有 db 会话，避免重复查库）。
+    参数 headers：给响应加自定义头（阶段 16 的 Retry-After 就靠它）。
     """
     ctx = dict(context or {})
     # 用 setdefault：万一某个路由想显式覆盖，也允许
     ctx.setdefault("current_user", user)
     return templates.TemplateResponse(
-        request, template_name, ctx, status_code=status_code
+        request, template_name, ctx, status_code=status_code, headers=headers
     )
+
+
+# ---------------------------------------------------------------------------
+# 登录限流：挡住暴力破解
+# ---------------------------------------------------------------------------
+# 背景：上一阶段的登录接口能无限次试密码。一个 6 位纯数字密码只有 100 万种可能，
+# 脚本按每秒 10 次算，不到 30 小时就能跑完；而真实用户往往用"名字+生日"这种弱密码。
+# 限流的思路不是"让密码更复杂"，而是**让猜测次数变得极其有限**。
+#
+# 两条独立的闸门，缺一不可：
+#   按 IP   —— 挡住"一台机器拼命试很多账号"（撞库）
+#   按用户名—— 挡住"一堆机器分散试同一个账号"（代理池绕 IP 限制）
+#
+# 阈值为什么不设成一样？
+#   用户名维度如果也设 5 次，任何人都能故意输错 5 次把别人的号锁死（这叫锁定型 DoS）。
+#   所以用户名维度放宽到 20 次：正常用户打错几次不会中招，攻击者又必须堆量才能绕过。
+MAX_IP_FAILS = 5         # 同一 IP 连错 5 次
+MAX_USER_FAILS = 20      # 同一账号累计错 20 次（跨 IP 汇总）
+LOCK_SECONDS = 15 * 60   # 锁 15 分钟
+WINDOW_SECONDS = 15 * 60 # 计数窗口：15 分钟内的失败才算进同一轮
+
+
+def client_ip(request: Request) -> str:
+    """
+    取"请求来自哪个 IP"，作为限流的 key。
+
+    这里**故意不去手工解析 X-Forwarded-For**：
+      那个头是客户端可以自己伪造的，谁都能写一行 "X-Forwarded-For: 1.2.3.4"
+      来绕过限流。正确做法是让离用户最近的那层代理（Nginx）来写，
+      后端只信任来自本机代理的这个头 —— 这正是 uvicorn 的
+      `--proxy-headers --forwarded-allow-ips=127.0.0.1` 干的事。
+      开启后，request.client.host 拿到的就是真实客户端 IP。
+
+    TestClient 场景下没有真实网络，这个值固定是 "testclient"，
+    测试里可以用 TestClient(app, client=("1.2.3.4", 123)) 指定不同 IP。
+    """
+    return request.client.host if request.client else "unknown"
+
+
+def _throttle_row(db: Session, key: str) -> LoginThrottle | None:
+    """查这个 key 的计数行，没有就返回 None"""
+    return db.query(LoginThrottle).filter(LoginThrottle.key == key).first()
+
+
+def locked_seconds(db: Session, key: str) -> int:
+    """
+    这个 key 还要被锁多少秒。返回 0 表示没锁、可以继续尝试。
+
+    只读，不写库 —— 所以检查锁这一步可以在密码校验之前放心调用。
+    """
+    row = _throttle_row(db, key)
+    if row is None or row.locked_until is None:
+        return 0
+
+    remain = int((row.locked_until - utcnow()).total_seconds())
+    return remain if remain > 0 else 0
+
+
+def register_failure(db: Session, key: str, limit: int) -> None:
+    """
+    记一次失败，够数就上锁。
+
+    三个细节都是为了"别把正常用户误伤"：
+      1. 窗口过期 → 计数从 1 重新开始（不累计历史失败）
+      2. 达到阈值 → 写 locked_until，而不是删数据；到期后自动失效
+      3. 一次 commit 落库（不 commit 的话请求结束会话关闭，计数就白记了）
+    """
+    now = utcnow()
+    row = _throttle_row(db, key)
+
+    if row is None:
+        row = LoginThrottle(key=key, fail_count=1, window_start=now)
+        db.add(row)
+    else:
+        window_expired = (now - row.window_start).total_seconds() > WINDOW_SECONDS
+        if window_expired:
+            row.fail_count = 1
+            row.window_start = now
+            row.locked_until = None
+        else:
+            row.fail_count += 1
+
+    if row.fail_count >= limit:
+        row.locked_until = now + timedelta(seconds=LOCK_SECONDS)
+
+    db.commit()
+
+
+def clear_failures(db: Session, *keys: str) -> None:
+    """
+    登录成功后清空计数。
+
+    为什么成功也要清？否则一个人前 4 次打错、第 5 次对了，
+    明天再打错 1 次就直接被锁 —— 对正常用户来说莫名其妙。
+    """
+    db.query(LoginThrottle).filter(LoginThrottle.key.in_(keys)).delete(
+        synchronize_session=False
+    )
+    db.commit()
+
+
+def throttle_message(wait_seconds: int) -> str:
+    """把"还要等多久"翻译成人话，秒数向上取整到分钟（1 分 1 秒也说 2 分钟）"""
+    minutes = max(1, math.ceil(wait_seconds / 60))
+    return f"尝试次数过多，请 {minutes} 分钟后再试"
 
 
 
@@ -518,10 +636,32 @@ def admin_login(
     next: str = Form("/admin"),
     db: Session = Depends(get_db),
 ):
-    """校验口令：对了发凭证，错了留在原页并给出提示"""
+    """
+    校验口令：对了发凭证，错了留在原页并给出提示。
+
+    阶段 16 给它加了限流：后台口令是"一个密码保护整个后台"，
+    被撞开的后果比普通账号严重得多（能删你所有内容），
+    所以这里同样 5 次失败锁 15 分钟。
+    """
     nxt = _safe_next(next)
 
+    # 后台只有一个"口令"、没有用户名，所以只能按 IP 限流。
+    # 这台机器被锁了不会影响别人登录后台（除非他们从同一个出口 IP 来）。
+    throttle_key = f"admin-ip:{client_ip(request)}"
+
+    wait = locked_seconds(db, throttle_key)
+    if wait > 0:
+        return render(
+            request,
+            "admin_login.html",
+            {"next": nxt, "error": throttle_message(wait)},
+            user=get_current_user(request, db),
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+        )
+
     if not hmac.compare_digest(password, ADMIN_PASSWORD):
+        register_failure(db, throttle_key, MAX_IP_FAILS)
         # 401 而不是 403：含义是"你还没证明自己是谁"，正好对应登录失败
         # 状态码给 401，但页面还是正常渲染登录表单，用户能直接重试
         return render(
@@ -531,6 +671,9 @@ def admin_login(
             user=get_current_user(request, db),
             status_code=401,
         )
+
+    # 登录成功清计数，避免"错 4 次 → 对了 → 明天再错 1 次就被锁"
+    clear_failures(db, throttle_key)
 
     response = RedirectResponse(url=nxt, status_code=303)
     # 凭证 Cookie 和书架 Cookie 一样设 httponly，禁止 JS 读取（防 XSS 偷凭证）。
@@ -760,9 +903,34 @@ def login(
     next: str = Form("/shelf"),
     db: Session = Depends(get_db),
 ):
-    """处理登录：查用户 → 校验密码 → 发凭证"""
+    """
+    处理登录：查锁 → 查用户 → 校验密码 → 发凭证。
+
+    顺序很关键：**先查锁，再校验密码**。
+    反过来的话，被锁期间攻击者依然能靠响应时间/状态判断密码对不对，
+    限流就只挡住了"登录成功"，没挡住"试探"。
+    """
     nxt = _safe_path(next)
     name = username.strip()
+
+    ip_key = f"login-ip:{client_ip(request)}"
+    user_key = f"login-user:{name}"
+
+    # 两道闸门谁先到期都算被锁，取等待时间更长的那个
+    wait = max(locked_seconds(db, ip_key), locked_seconds(db, user_key))
+    if wait > 0:
+        return render(
+            request,
+            "auth.html",
+            {
+                "mode": "login",
+                "next": nxt,
+                "error": throttle_message(wait),
+                "username": name,
+            },
+            status_code=429,   # 429 Too Many Requests：语义就是"你请求太多了"
+            headers={"Retry-After": str(wait)},   # 告诉客户端多久后可以再试
+        )
 
     user = db.query(User).filter(User.username == name).first()
 
@@ -770,6 +938,12 @@ def login(
     ok = verify_password(password, user.password_hash if user else _DUMMY_HASH)
 
     if not user or not ok:
+        # 失败要记在**两个维度**上：这个 IP 记一次，这个用户名也记一次。
+        # 只记 IP 的话，攻击者换代理就能继续试同一个账号；
+        # 只记用户名的话，一台机器可以换着账号刷。
+        register_failure(db, ip_key, MAX_IP_FAILS)
+        register_failure(db, user_key, MAX_USER_FAILS)
+
         # 提示语刻意不区分"用户不存在"和"密码错误"：
         # 区分开就等于告诉攻击者"这个用户名是真的，继续试密码吧"
         return render(
@@ -783,6 +957,9 @@ def login(
             },
             status_code=401,
         )
+
+    # 登录成功：两个计数器都清零，避免"昨天错了 4 次"影响今天
+    clear_failures(db, ip_key, user_key)
 
     return _login_response(request, user, db, nxt)
 

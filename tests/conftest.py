@@ -102,11 +102,23 @@ def _client_factory(db_session_factory):
     # 因为 main.py 里 Depends(get_db) 用的就是它
     app.dependency_overrides[models.get_db] = override_get_db
 
-    def make(as_admin: bool = True, base_url: str = "http://testserver"):
+    def make(
+        as_admin: bool = True,
+        base_url: str = "http://testserver",
+        client_ip: str | None = None,
+    ):
         # base_url 决定 request.url.scheme：
         #   传 "https://testserver" 就等价于"用户是从 HTTPS 进来的"，
         #   用来验证 Cookie 的 Secure 标记有没有正确加上（见 test_https_cookie.py）
-        test_client = TestClient(app, base_url=base_url)
+        #
+        # client_ip 决定 request.client.host：
+        #   阶段 16 的登录限流按 IP 计数，测试里要靠它模拟"不同机器"。
+        #   不传就用 TestClient 的默认值 "testclient"。
+        kwargs = {"base_url": base_url}
+        if client_ip:
+            kwargs["client"] = (client_ip, 50000)
+
+        test_client = TestClient(app, **kwargs)
         if as_admin:
             # 直接塞一个合法的管理员凭证 Cookie，跳过"输密码"这一步。
             # 这样既有的 41 条后台用例一行都不用改，

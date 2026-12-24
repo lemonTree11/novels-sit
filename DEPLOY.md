@@ -235,6 +235,52 @@ sudo systemctl reload nginx
 
 ---
 
+## 七点四、登录限流（阶段 16，无需额外配置）
+
+限流逻辑内置在应用里，用的是**同一份 SQLite 库的新表 `login_throttles`**，部署时不用改任何配置，也不用装 Redis。
+
+| 维度 | key | 阈值 | 锁定 |
+|---|---|---|---|
+| 按 IP（读者登录） | `login-ip:<IP>` | 15 分钟内错 5 次 | 15 分钟 |
+| 按用户名（读者登录） | `login-user:<用户名>` | 15 分钟内错 20 次 | 15 分钟 |
+| 按 IP（后台口令） | `admin-ip:<IP>` | 15 分钟内错 5 次 | 15 分钟 |
+
+命中后返回 **429 + `Retry-After: <秒>`**，页面提示"尝试次数过多，请 N 分钟后再试"。
+
+**上线要确认的两件事：**
+
+1. **uvicorn 必须带 `--proxy-headers --forwarded-allow-ips=127.0.0.1`**（`deploy.sh` 生成的启动命令里已包含）。
+   否则 `request.client.host` 拿到的是 `127.0.0.1`——**所有访客共用一个 IP key**，
+   一个人输错 5 次就把全站登录锁了。这是限流上线最容易踩的坑。
+2. **Nginx 要透传真实 IP**（`nginx.conf` 里已有）：
+   ```nginx
+   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   proxy_set_header X-Real-IP $remote_addr;
+   ```
+   后端**故意不自己解析这个头**（客户端可伪造），只信任本机代理写的值。
+
+**验证手法（部署后敲一遍）：**
+
+```bash
+# 连错 5 次，第 6 次应该看到 429 和 Retry-After 头
+for i in $(seq 1 6); do
+  curl -s -o /dev/null -w "%{http_code} " -X POST http://127.0.0.1:8001/login \
+    -d "username=nobody&password=wrong&next=/shelf"
+done; echo
+curl -s -D - -o /dev/null -X POST http://127.0.0.1:8001/login \
+  -d "username=nobody&password=wrong&next=/shelf" | grep -i retry-after
+
+# 想立即解锁（比如自己测乱了）：删掉对应的计数行
+sqlite3 /opt/novels-site/novel.db "DELETE FROM login_throttles;"
+```
+
+**调阈值**：改 `main.py` 顶部的 `MAX_IP_FAILS` / `MAX_USER_FAILS` / `LOCK_SECONDS` / `WINDOW_SECONDS` 四个常量，重启应用生效。
+注意**用户名阈值不要往 5 那种小数调**——那等于把"锁死别人账号"的能力交到任何路人手里（锁定型 DoS）。
+
+**已知取舍**：计数存库，冷门站点的表会长期只有几十行；如果将来流量大，可以换成 Redis 并加个清理任务，接口形态（`locked_seconds` / `register_failure` / `clear_failures`）不用改。
+
+---
+
 ## 七点五、开启 HTTPS（阶段 14）
 
 ### 前提（缺一条就签不下来）

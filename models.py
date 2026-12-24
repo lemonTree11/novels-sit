@@ -6,7 +6,8 @@ models.py —— 数据层，整个项目的地基
 2. 定义表结构：
      Book（书）、Chapter（章节）             —— 内容，一对多
      User（账号）、ShelfItem（书架）          —— 用户体系（阶段 15 新增）
-     ReadingProgress（阅读进度）
+     ReadingProgress（阅读进度）            —— 阶段 15
+     LoginThrottle（登录失败计数）           —— 登录限流，阶段 16
 3. 提供 get_db()，作为 FastAPI 的依赖，给每个请求发一个数据库会话
 4. 首次导入时自动建表（Base.metadata.create_all）
 
@@ -255,6 +256,43 @@ class ReadingProgress(Base):
 
     user = relationship("User", back_populates="progresses")
     book = relationship("Book")
+
+
+# ---------------------------------------------------------------------------
+# 表 6：login_throttles（登录失败计数，阶段 16）
+# ---------------------------------------------------------------------------
+class LoginThrottle(Base):
+    """
+    记录"某个 key 最近失败了几次"，用来锁住暴力破解。
+
+    key 长什么样？两种维度分开记，各有各的用处：
+
+        login-ip:203.0.113.5      同一台机器对 /login 的失败
+        login-user:alice          同一个账号被尝试的次数（不限来源 IP）
+        admin-ip:203.0.113.5      同一台机器对后台口令的失败
+
+    为什么不用内存里的字典？
+      1. 进程一重启就清零，攻击者只要等到你发版就又能试
+      2. 将来上多 worker / 多实例，每个进程各记一份，5 次变成 5×N 次
+    存数据库的代价是每次登录多一次读写，对登录这种低频操作完全可以接受。
+    """
+
+    __tablename__ = "login_throttles"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # unique + index：一个 key 只允许一行，靠数据库兜住并发
+    key = Column(String(120), unique=True, index=True, nullable=False)
+
+    # 当前窗口内失败了几次
+    fail_count = Column(Integer, default=0, nullable=False)
+
+    # 本轮计数的起点。超过窗口（15 分钟）就重新开始计数，
+    # 否则"三个月前失败过 4 次"会和"今天失败 1 次"叠加，等于永久锁死。
+    window_start = Column(DateTime, default=utcnow, nullable=False)
+
+    # 锁定到期时间。为空表示没锁。
+    locked_until = Column(DateTime, nullable=True)
 
 
 # ---------------------------------------------------------------------------
