@@ -1,5 +1,7 @@
 # mini读书
 
+[![tests](https://github.com/lemonTree11/novels-sit/actions/workflows/tests.yml/badge.svg)](https://github.com/lemonTree11/novels-sit/actions/workflows/tests.yml)
+
 一个用来练习 Python 后端技术栈的阅读站点练手项目：FastAPI + SQLAlchemy + Jinja2 + SQLite。
 
 ## 已实现
@@ -15,7 +17,8 @@
 - 后台口令保护：未登录访问 `/admin` 一律跳登录页（中间件按路径前缀默认拒绝），凭证用 HMAC 摘要而非明文密码
 - 书或章节不存在时返回友好 404 页面
 - 登录限流：按 IP（5 次）与用户名（20 次）双维度计数，15 分钟窗口，命中返回 **429 + Retry-After**，成功后清零；计数存库，重启不失忆
-- 自动化测试：161 条接口用例 + 14 条 Playwright 端到端用例
+- 自动化测试：161 条接口用例 + 14 条 Playwright 端到端用例（全部在内存/临时库上跑，不动 `novel.db`）
+- 持续集成：GitHub Actions 每次 push 自动跑两个 job（接口用例 / 端到端用例），失败时上传 Playwright 现场
 - 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
 - 可上 HTTPS：`deploy/enable-https.sh` 一条命令签 Let's Encrypt 证书，HTTP 全量 301 跳转、HSTS 与安全头，**Cookie 按协议自动加 Secure**
 
