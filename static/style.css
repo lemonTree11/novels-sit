@@ -474,3 +474,21 @@ button.link-button.danger {
     font-size: 15px;
 }
 
+/* ---------- 页头的当前用户（阶段 15 新增） ---------- */
+/* 用户名不做成链接：点它没有去处，做成链接只会让人误点 */
+.nav-user {
+    margin-left: 16px;
+    font-size: 15px;
+    color: #666;
+}
+
+/* 深色主题下 #666 太暗看不清，单独提亮 */
+html[data-reader-theme="dark"] .nav-user {
+    color: #aaa;
+}
+
+/* 登录/注册这一对按钮挨着放，不要被 margin-left 拉开 */
+.nav-user + .nav-logout {
+    margin-left: 4px;
+}
+

@@ -8,12 +8,13 @@
 - 详情页：简介 + 章节目录
 - 阅读页：章节正文 + 上一章 / 下一章
 - 阅读体验：字号调节（14~28px）、四种背景主题（白/米黄/护眼/夜间），选择用 localStorage 记住
-- 书架与阅读记录：加入/移出书架、自动记录读到哪一章并"继续阅读"，基于 Cookie，无需登录
+- 书架与阅读记录：加入/移出书架、自动记录读到哪一章并"继续阅读"；**游客存 Cookie，登录后存数据库**（换设备不丢）
+- 读者账号：注册 / 登录 / 登出，密码用 **PBKDF2-HMAC-SHA256（26 万次迭代 + 每用户随机盐）** 哈希，会话 Cookie 带 **HMAC 签名**防篡改；登录时自动把游客的收藏与进度迁进账号（只增不覆盖）
 - 后台管理：书籍与章节的**增 / 删 / 改**（表单提交 + PRG 重定向 + 章节序号自动递增，删除书籍时级联清理章节与图片文件）
 - 封面图：后台上传（jpg/png/webp/gif，≤2MB，uuid 重命名防覆盖），换图自动清理旧文件，没有封面时显示书名首字占位块
 - 后台口令保护：未登录访问 `/admin` 一律跳登录页（中间件按路径前缀默认拒绝），凭证用 HMAC 摘要而非明文密码
 - 书或章节不存在时返回友好 404 页面
-- 自动化测试：115 条接口用例 + 14 条 Playwright 端到端用例
+- 自动化测试：148 条接口用例 + 14 条 Playwright 端到端用例
 - 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
 - 可上 HTTPS：`deploy/enable-https.sh` 一条命令签 Let's Encrypt 证书，HTTP 全量 301 跳转、HSTS 与安全头，**Cookie 按协议自动加 Secure**
 
@@ -42,18 +43,29 @@ $env:ADMIN_PASSWORD = "换成一个足够长的口令"
 python main.py
 ```
 
+### 会话密钥（读者账号）
+
+会话 Cookie 的签名密钥来自 `SECRET_KEY`，默认值 `mini-dev-secret-change-me` 等于公开的，**上公网前必须换**：
+
+```powershell
+$env:SECRET_KEY = "一串足够长的随机字符"
+python main.py
+```
+
+换掉密钥会让所有已登录用户下线（旧签名失效），这是预期行为。
+
 ## 测试
 
 ```powershell
 pip install pytest httpx httpx2 playwright==1.65.2
 python -m playwright install chromium   # 首次跑端到端用例前执行一次
 
-python -m pytest -m "not e2e"   # 只跑接口用例，约 5 秒
-python -m pytest -m e2e         # 只跑端到端用例，约 30 秒
-python -m pytest                # 全部 129 条
+python -m pytest -m "not e2e"   # 只跑接口用例，约 25 秒
+python -m pytest -m e2e         # 只跑端到端用例，约 15 秒
+python -m pytest                # 全部 162 条
 ```
 
-- **115 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错。使用内存数据库，不会改动本地的 `novel.db`。
+- **148 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错，以及账号体系的注册校验 / 登录失败提示统一 / 伪造与换密钥签名被拒 / 跨用户书架隔离 / 进度 UPDATE / 匿名数据迁移不覆盖新进度。使用内存数据库，不会改动本地的 `novel.db`。
 - **14 条端到端用例**（`pytest` + `Playwright`）：真开 Chromium 浏览器，覆盖「首页→详情→阅读」核心旅程、下一章跳转、字号调节、夜间主题、刷新后设置保留（localStorage）、加入书架并刷新仍在、书架显示阅读进度、搜索流程、后台编辑书名与 confirm 弹窗删除、口令登录与浏览器内真实退出。用例会自建临时服务（动态空闲端口 + 临时数据库 + 后台线程），不依赖手动启动的 8000 端口。
 
 > `playwright` 版本锁在 `1.65.2`，它对应的浏览器内核是 `chromium-1255`。换版本会报 `Executable doesn't exist`，需重新执行 `playwright install chromium`。

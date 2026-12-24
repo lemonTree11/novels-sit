@@ -3,7 +3,10 @@ models.py —— 数据层，整个项目的地基
 
 职责：
 1. 创建数据库连接（SQLite 单文件数据库 novel.db）
-2. 定义表结构：Book（书）和 Chapter（章节），两者是一对多关系
+2. 定义表结构：
+     Book（书）、Chapter（章节）             —— 内容，一对多
+     User（账号）、ShelfItem（书架）          —— 用户体系（阶段 15 新增）
+     ReadingProgress（阅读进度）
 3. 提供 get_db()，作为 FastAPI 的依赖，给每个请求发一个数据库会话
 4. 首次导入时自动建表（Base.metadata.create_all）
 
@@ -13,9 +16,19 @@ models.py —— 数据层，整个项目的地基
       正式项目会用 Alembic 统一管理迁移版本。
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey
+from sqlalchemy import (
+    create_engine,
+    Column,
+    Integer,
+    String,
+    Text,
+    ForeignKey,
+    DateTime,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
 # ---------------------------------------------------------------------------
@@ -50,6 +63,23 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 # declarative_base() 返回一个基类，所有表模型都要继承它，
 # SQLAlchemy 通过它收集所有模型类，才能知道有哪些表。
 Base = declarative_base()
+
+
+# ---------------------------------------------------------------------------
+# 时间工具
+# ---------------------------------------------------------------------------
+def utcnow() -> datetime:
+    """
+    取"当前 UTC 时间"，并且去掉时区信息（naive datetime）。
+
+    为什么不用 datetime.utcnow()？
+      Python 3.12 起它被标记为已弃用，会持续告警。
+    为什么不用带时区的（aware）时间？
+      SQLite 没有真正的时区类型，本项目的表都是 DateTime（不带时区），
+      存 aware 对象时 SQLAlchemy 会报警告。统一存 UTC 的 naive 时间最省心，
+      展示时再按需加 8 小时转北京时间。
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # ---------------------------------------------------------------------------
@@ -112,11 +142,131 @@ class Chapter(Base):
 
 
 # ---------------------------------------------------------------------------
+# 表 3：users（用户账号）
+# ---------------------------------------------------------------------------
+class User(Base):
+    """
+    一个注册用户。
+
+    这里最要紧的一件事：**数据库里绝不存明文密码**。
+    存的是 password_hash，形如：
+
+        pbkdf2_sha256$260000$3f2a9c...（32 字节盐的十六进制）$8d1e...(32 字节摘要)
+
+    为什么不能存明文？因为数据库一旦泄漏（备份文件被下载、SQL 注入、
+    运维误操作），所有人的密码就直接暴露了。而用户往往在几十个网站用同一个密码，
+    一次泄漏等于全部沦陷。
+
+    为什么不用 md5 / sha256 直接把密码算一遍？
+    因为这两者算得太快，一张显卡每秒能试几十亿次，"123456"这种密码
+    几秒钟就被穷举出来。所以要用"故意算得慢"的算法：
+    本项目用标准库自带的 PBKDF2-HMAC-SHA256，迭代 26 万次，
+    单次校验约 0.1 秒——用户感觉不到，但暴力破解的成本被放大了 26 万倍。
+    （真实项目更常用 bcrypt / argon2，思路一致，都是"慢哈希 + 每个用户独立盐"）
+    """
+
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # unique=True 在数据库层面保证用户名不重复：
+    # 就算两个请求同时注册同一个名字，数据库也会拒绝第二条（抛 IntegrityError），
+    # 这比"先 SELECT 查一下再 INSERT"可靠得多——后者在并发下会漏。
+    username = Column(String(32), unique=True, index=True, nullable=False)
+
+    # 长度给 200：pbkdf2_sha256$260000$<64 位盐>$<64 位摘要> 约 110 字符，留足余量
+    password_hash = Column(String(200), nullable=False)
+
+    # default 用的是"函数对象"utcnow，不是 utcnow() 的结果。
+    # 写成后者的话，模块导入时就把时间算死了，所有用户的时间戳都会一样。
+    created_at = Column(DateTime, default=utcnow)
+
+    # 一对多：user.shelf_items 直接拿到这个用户的所有收藏
+    # cascade="all, delete-orphan"：删用户时，他的收藏和进度一起删掉。
+    # 不加这句，删完用户会在 shelf_items 里留下一堆 user_id 指向空号的垃圾行。
+    shelf_items = relationship(
+        "ShelfItem", back_populates="user", cascade="all, delete-orphan"
+    )
+    progresses = relationship(
+        "ReadingProgress", back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 表 4：shelf_items（书架：谁收藏了哪本书）
+# ---------------------------------------------------------------------------
+class ShelfItem(Base):
+    """
+    一条记录 = "某个用户收藏了某本书"。
+
+    为什么不用 User 表里存一个字符串 "1.3.5"（像 Cookie 那样）？
+      1. 字符串没法做关联查询，想按"收藏时间倒序"排都做不到
+      2. 长度有上限，收藏 500 本书就撑爆了
+      3. 删除一本书时，得把每个用户的字符串都改一遍，非常容易漏
+    关系表是标准做法：一行一个关系，增删都只是插/删一行。
+    """
+
+    __tablename__ = "shelf_items"
+
+    # 联合唯一约束：同一个用户不能重复收藏同一本书。
+    # 这是"业务规则写进数据库"，比在代码里 if 判断更靠得住——
+    # 用户连点两下、两个标签页同时提交，数据库都能挡住。
+    __table_args__ = (
+        UniqueConstraint("user_id", "book_id", name="uq_shelf_user_book"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id"), index=True, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    user = relationship("User", back_populates="shelf_items")
+    book = relationship("Book")
+
+
+# ---------------------------------------------------------------------------
+# 表 5：reading_progress（阅读进度：谁把哪本书读到了第几章）
+# ---------------------------------------------------------------------------
+class ReadingProgress(Base):
+    """
+    一条记录 = "某个用户在某本书上，最后读到的是哪一章"。
+
+    一本书只保留一条（不是每章一条流水），因为书架只需要展示"继续阅读"。
+    真要记录"读了哪些章"是另一张表的事（阅读历史），本阶段不做。
+    """
+
+    __tablename__ = "reading_progress"
+    __table_args__ = (
+        UniqueConstraint("user_id", "book_id", name="uq_progress_user_book"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id"), index=True, nullable=False)
+
+    # 注意：这里没给 chapter_id 加 ForeignKey。
+    # 章节可能被后台删掉，如果加了外键，删章节时要么报错、要么得级联删进度；
+    # 我们更希望"章节没了，进度这条记录留在那儿，展示时跳过"。
+    # 代价是可能出现指向已删除章节的脏数据，所以读取时必须自己校验（见 main.py）。
+    chapter_id = Column(Integer, nullable=False)
+
+    # onupdate：每次 UPDATE 自动刷新时间。想以后做"最近在读"排序就靠它
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    user = relationship("User", back_populates="progresses")
+    book = relationship("Book")
+
+
+# ---------------------------------------------------------------------------
 # 建表
 # ---------------------------------------------------------------------------
-# 根据上面定义的两个类，在数据库里创建对应的表。
+# 根据上面定义的五个类，在数据库里创建对应的表。
 # create_all 是"检查式创建"：表已存在就跳过，不会删数据，所以可以放心重复执行。
-# 注意：它只会新建缺失的表，不会修改已存在表的字段结构。
+# 注意：
+#   1. 它只会新建缺失的表 —— 所以给老库加"新表"（如 users / shelf_items）
+#      不用写迁移脚本，重启一次程序就建好了；
+#   2. 但它**不会给已存在的表加字段** —— 给 books 加 cover 那种改动
+#      必须自己写 ALTER TABLE（见 migrate_add_cover.py）。
 Base.metadata.create_all(bind=engine)
 
 

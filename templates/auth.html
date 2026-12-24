@@ -1,0 +1,72 @@
+{# =====================================================================
+   auth.html —— 读者登录 / 注册页（两种模式共用一个模板）
+
+   后端传入的变量（来自 main.py 的 register_form / register / login_form / login）：
+     mode     —— "login" 或 "register"，决定标题、action、要不要"确认密码"框
+     next     —— 成功后跳去哪（默认 /shelf）。后端会再用 _safe_path() 校验一遍
+     error    —— 错误提示文案，第一次打开时是 None
+     username —— 出错时回填用户已经输入的名字（不用重新敲一遍）
+
+   为什么登录和注册共用一个模板？
+     两个页面的结构 95% 一样，只有标题、按钮文字、多一个"确认密码"框的区别。
+     合并之后改样式只改一处，也不会出现"登录页改了、注册页忘了改"的情况。
+   ===================================================================== #}
+{% extends "base.html" %}
+
+{% block title %}{{ "注册" if mode == "register" else "登录" }}{% endblock %}
+
+{% block content %}
+{# 用变量决定文案，比 if/else 复制两大段 HTML 干净得多 #}
+{% set is_register = (mode == "register") %}
+
+<h2>{{ "注册一个账号" if is_register else "登录" }}</h2>
+
+<p class="hint">
+    登录后书架和阅读进度会存进账号，换电脑、换浏览器都还在。
+    不登录也能看，但收藏只保存在这台设备的浏览器里。
+</p>
+
+{% if error %}
+    <p class="form-error">{{ error }}</p>
+{% endif %}
+
+<form method="post" action="{{ '/register' if is_register else '/login' }}" class="form form-narrow">
+    {# 隐藏字段把 next 带回去。注意：前端传什么都不能信，
+       后端 _safe_path() 会拦住 //evil.com 这类外站地址 #}
+    <input type="hidden" name="next" value="{{ next }}">
+
+    <label>用户名
+        {# value 回填：出错重来时不用重新输入，value 由 Jinja 自动转义防属性注入 #}
+        <input type="text" name="username" required maxlength="32"
+               value="{{ username or '' }}"
+               autofocus autocomplete="username"
+               placeholder="3–20 位中文、字母、数字或下划线">
+    </label>
+
+    <label>密码
+        {# autocomplete 用 new-password / current-password 有讲究：
+           注册时用 new-password，浏览器才会提示"生成一个强密码" #}
+        <input type="password" name="password" required minlength="6" maxlength="64"
+               autocomplete="{{ 'new-password' if is_register else 'current-password' }}"
+               placeholder="至少 6 位">
+    </label>
+
+    {% if is_register %}
+        <label>确认密码
+            <input type="password" name="password2" required minlength="6" maxlength="64"
+                   autocomplete="new-password" placeholder="再输一遍，防止打错">
+        </label>
+    {% endif %}
+
+    <button type="submit">{{ "注册并登录" if is_register else "登录" }}</button>
+</form>
+
+{# 两个页面互相跳转，把 next 一起带过去，登录前想去哪、注册完还能去哪 #}
+<p class="hint">
+    {% if is_register %}
+        已经有账号了？<a href="/login?next={{ next | urlencode }}">直接登录</a>
+    {% else %}
+        还没有账号？<a href="/register?next={{ next | urlencode }}">注册一个</a>
+    {% endif %}
+</p>
+{% endblock %}

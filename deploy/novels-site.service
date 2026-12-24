@@ -27,6 +27,9 @@ WorkingDirectory=__APP_DIR__
 
 # 生产口令：改掉默认值！也可以用 EnvironmentFile 从文件读，权限 600
 Environment="ADMIN_PASSWORD=MiniReader@2026"
+# 读者会话 Cookie 的签名密钥（阶段 15）。__SECRET_KEY__ 由 deploy.sh 替换成随机值；
+# 手动部署时记得自己换掉，否则等于告诉所有人"你可以随便伪造登录态"
+Environment="SECRET_KEY=__SECRET_KEY__"
 Environment="PYTHONUNBUFFERED=1"
 
 # 启动命令：单进程 uvicorn，进程守护交给 systemd

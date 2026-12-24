@@ -87,6 +87,11 @@ sudo bash deploy/deploy.sh
 |---|---|---|
 | `APP_DIR` | 脚本上一级目录 | 项目路径 |
 | `ADMIN_PASSWORD` | `MiniReader@2026` | 后台口令，**上线必须改** |
+| `SECRET_KEY` | `mini-dev-secret-change-me` | 读者会话 Cookie 的签名密钥，**上线必须改**（泄漏等于谁都能冒充登录用户） |
+
+> `SECRET_KEY` 的处理方式：脚本优先用你传进来的值；没传就读取 `deploy/.secret_key`；
+> 文件也不存在才随机生成一个并写入（权限 600，已进 `.gitignore`）。
+> 这样重复部署不会把已登录用户踢下线——密钥一换，所有会话立刻失效。
 | `NGINX_PORT` | `80` | Nginx 端口；沙箱禁 80 时改 `8001` |
 | `APP_PORT` | `8000` | uvicorn 端口，只监听 127.0.0.1 |
 | `REPO_URL` | 本仓库地址 | 目录里没 `main.py` 时才 clone |
@@ -122,10 +127,14 @@ python3 -m venv .venv
 
 线上已有数据时**绝对不要重跑**——`init_data.py` 会插入示例数据。
 
+> 阶段 15 新增的三张表（`users` / `shelf_items` / `reading_progress`）**不用跑迁移脚本**：
+> `models.py` 导入时的 `create_all()` 会自动建出"缺失的表"，老库也能直接升级。
+> 但它不会给已有表加字段——那种改动才需要 `migrate_add_cover.py` 这类脚本。
+
 ### 第 4 步：先手动跑起来，确认应用本身没问题
 
 ```bash
-ADMIN_PASSWORD='你的口令' .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+ADMIN_PASSWORD='你的口令' SECRET_KEY='一串长随机字符' .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
 # 另一个终端：
 curl -I http://127.0.0.1:8000/     # 期望 200
 ```
@@ -209,14 +218,20 @@ sudo systemctl reload nginx
 
 ---
 
-## 七、上线前必须改的 3 件事
+## 七、上线前必须改的 4 件事
 
 1. **后台口令**：`ADMIN_PASSWORD` 换成强口令，别用代码里的默认值 `mini-admin-123`
    ```bash
    sudo ADMIN_PASSWORD='新口令' bash deploy/deploy.sh
    ```
-2. **域名**：`nginx.conf` 里 `server_name _;` 改成 `server_name 你的域名;`
-3. **HTTPS**：现在还是 http，后台口令是明文传的。下面第八节专门讲。
+2. **会话密钥**：`SECRET_KEY` 换成随机长串（阶段 15 新增）。
+   默认值写在代码里，等于公开；泄漏了任何人都能自己签一个"我是 1 号用户"的 Cookie。
+   ```bash
+   python3 -c "import secrets; print(secrets.token_urlsafe(48))"   # 生成一个
+   ```
+   改完记得重启应用，并且**所有已登录用户会掉线一次**（旧签名失效，属预期）。
+3. **域名**：`nginx.conf` 里 `server_name _;` 改成 `server_name 你的域名;`
+4. **HTTPS**：现在还是 http，后台口令和读者密码都是明文传的。下面第八节专门讲。
 
 ---
 

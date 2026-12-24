@@ -17,6 +17,8 @@
 # 可覆盖的变量（都有默认值）：
 #   APP_DIR         项目目录（默认：本脚本的上一级目录）
 #   ADMIN_PASSWORD  后台口令（默认：MiniReader@2026 —— 上线务必改掉）
+#   SECRET_KEY      读者会话 Cookie 的签名密钥（默认：自动生成并存到 deploy/.secret_key，
+#                   之后每次部署复用同一把，不会把已登录用户踢下线）
 #   NGINX_PORT      Nginx 监听端口（默认 80；沙箱环境禁绑 80 时改 8001）
 #   APP_PORT        应用监听端口（默认 8000，只监听 127.0.0.1）
 #   REPO_URL        代码仓库地址（当前目录没有 main.py 时才 clone）
@@ -35,6 +37,25 @@ APP_PORT="${APP_PORT:-8000}"
 REPO_URL="${REPO_URL:-https://github.com/lemonTree11/novels-sit.git}"
 # 用 sudo 运行时，服务应该归发起 sudo 的那个用户，而不是 root
 APP_USER="${APP_USER:-${SUDO_USER:-$(id -un)}}"
+
+# ---------- SECRET_KEY：必须稳定，不能每次部署都换 ----------
+# 为什么单独处理？
+#   SECRET_KEY 是会话 Cookie 的签名密钥，一换所有已登录用户立刻掉线。
+#   如果每次部署都随机生成，用户会发现"一上线就集体被登出"，
+#   排查半天还以为是登录功能坏了。
+# 策略：优先用外部传入的；其次读上次生成的；都没有才生成并存盘（600 权限）。
+SECRET_KEY_FILE="$APP_DIR/deploy/.secret_key"
+if [ -n "${SECRET_KEY:-}" ]; then
+    :   # 外部显式传入，直接用
+elif [ -f "$SECRET_KEY_FILE" ]; then
+    SECRET_KEY="$(cat "$SECRET_KEY_FILE")"
+else
+    # 只用字母数字，避免 sed 替换时被 & / # 等特殊字符搞乱
+    SECRET_KEY="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 48)"
+    umask 077
+    printf '%s' "$SECRET_KEY" > "$SECRET_KEY_FILE"
+    chmod 600 "$SECRET_KEY_FILE"
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "请用 sudo 运行：sudo bash deploy/deploy.sh"
@@ -154,6 +175,7 @@ if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then
         -e "s#User=www-data#User=$APP_USER#" \
         -e "s#Group=www-data#Group=$(id -gn "$APP_USER")#" \
         -e "s#ADMIN_PASSWORD=MiniReader@2026#ADMIN_PASSWORD=$ADMIN_PASSWORD#" \
+        -e "s#SECRET_KEY=__SECRET_KEY__#SECRET_KEY=$SECRET_KEY#" \
         deploy/novels-site.service > /etc/systemd/system/novels-site.service
     systemctl daemon-reload
     systemctl enable novels-site > /dev/null 2>&1 || true
@@ -171,6 +193,7 @@ else
     fi
     sed -e "s#__APP_DIR__#$APP_DIR#g" \
         -e "s#MiniReader@2026#$ADMIN_PASSWORD#" \
+        -e "s#__SECRET_KEY__#$SECRET_KEY#" \
         deploy/supervisord.conf > deploy/supervisord.runtime.conf
     # 已有实例则重载，没有则启动
     if [ -S "$APP_DIR/deploy/supervisor.sock" ] && supervisorctl -c deploy/supervisord.runtime.conf status > /dev/null 2>&1; then
@@ -217,4 +240,7 @@ if [ "$ADMIN_PASSWORD" = "MiniReader@2026" ]; then
     echo " !! 提醒：后台口令还是默认值，上线前务必改："
     echo "    ADMIN_PASSWORD='你的强口令' bash deploy/deploy.sh"
 fi
+echo
+echo " 会话密钥：已写入 $SECRET_KEY_FILE（600 权限，不进 git）"
+echo "           想换密钥：删掉该文件再重跑本脚本，或直接传 SECRET_KEY=... （会让所有人重新登录）"
 echo "=============================================="

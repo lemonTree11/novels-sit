@@ -27,14 +27,31 @@
     <header>
         {# 站点品牌名：点它任何页面都能回首页 #}
         <a href="/" class="brand">mini读书</a>
-        {# 我的书架：存 Cookie，不需要登录 #}
+        {# 我的书架：游客存 Cookie，登录后存数据库 #}
         <a href="/shelf" class="nav-link">我的书架</a>
         {# 后台入口：站内导航，方便随时新增内容。
            未登录点进去会被中间件转到登录页，这是正常流程 #}
         <a href="/admin" class="nav-link">后台管理</a>
 
         {#
-          只有已登录时才显示"退出"按钮。
+          读者身份区（阶段 15 新增）：登录了显示用户名 + 退出，没登录显示登录/注册。
+
+          判断依据是 current_user —— 由 main.py 的 render() 统一注入到每个页面的上下文。
+          ⚠️ 和下面后台的判断一样：这里只影响"显示什么"，不负责安全。
+             真正决定"能不能看别人的书架"的是 main.py 里对 Cookie 的验签逻辑。
+        #}
+        {% if current_user %}
+            <span class="nav-user">你好，{{ current_user.username }}</span>
+            <form method="post" action="/logout" class="inline-form nav-logout">
+                <button type="submit" class="link-button">退出登录</button>
+            </form>
+        {% else %}
+            <a href="/login" class="nav-link">登录</a>
+            <a href="/register" class="nav-link">注册</a>
+        {% endif %}
+
+        {#
+          只有已登录后台时才显示"退出后台"按钮。
           ⚠️ 这里的判断只影响"显不显示"，不负责安全：
              Cookie 由用户控制，谁都能手动塞一个假的进来让按钮出现。
              真正的权限校验在 main.py 的 admin_guard 中间件里，

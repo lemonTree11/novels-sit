@@ -16,6 +16,8 @@ import hashlib
 import hmac
 import math
 import os
+import re
+import secrets
 import uuid
 from pathlib import Path
 from urllib.parse import quote
@@ -25,10 +27,12 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 # 从 models.py 导入：get_db 是数据库会话依赖，Book / Chapter 是两张表的模型类
-from models import get_db, Book, Chapter
+# 阶段 15 又多了三张表：User（账号）/ ShelfItem（书架）/ ReadingProgress（阅读进度）
+from models import get_db, Book, Chapter, User, ShelfItem, ReadingProgress
 
 # ---------------------------------------------------------------------------
 # 基础路径
@@ -280,8 +284,169 @@ def _safe_next(target: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 创建应用 & 配置模板、静态文件
+# 用户账号：密码哈希 / 会话 Cookie / 当前用户
 # ---------------------------------------------------------------------------
+# 阶段 15 之前，书架和阅读进度都存在用户浏览器的 Cookie 里，好处是不用登录，
+# 坏处非常明显：换台电脑、换个浏览器、清一次缓存，收藏全没了。
+# 这一阶段加"账号"，把书架搬进数据库，Cookie 里只留一个"我是谁"的凭证。
+
+# 签发会话 Cookie 用的密钥。
+# 生产环境必须用环境变量 SECRET_KEY 注入，代码里这个默认值只能用于本地开发。
+# 为什么它这么关键？因为它一旦泄漏，攻击者就能自己签一个"我是 1 号用户"的
+# Cookie，直接冒充任何人——无需知道任何密码。
+SECRET_KEY = os.environ.get("SECRET_KEY", "mini-dev-secret-change-me")
+
+USER_COOKIE = "mini_user"                  # 会话 Cookie 名
+USER_COOKIE_MAX_AGE = 60 * 60 * 24 * 30    # 30 天：阅读站不希望天天让人登录
+
+# 密码哈希用的迭代次数。
+# 26 万次是 OWASP 对 PBKDF2-HMAC-SHA256 的建议值之一。
+# 数字越大越难破解，但每次登录也越慢；26 万次在本机约 0.1 秒，是个平衡点。
+PBKDF2_ROUNDS = 260_000
+
+# 用户名白名单：中文、英文、数字、下划线、短横线，3–20 个字符。
+# 为什么不用一条"什么都允许"的规则？
+#   用户名会出现在页面、URL、日志里，允许空格和符号会带来一堆麻烦
+#   （比如前后空格导致"看起来一样但登录不上"）。
+# 为什么允许短横线？因为大家在别的网站（github、邮箱）都习惯用 a-b 这种名字，
+# 全部禁掉会显得很别扭。禁掉的是空格、引号、斜杠这些真正会惹麻烦的字符。
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fa5]{3,20}$")
+
+
+def hash_password(password: str) -> str:
+    """
+    把明文密码变成可以安全存进数据库的字符串。
+
+    存储格式（用 $ 分隔的四段，方便以后换算法时还能认出老格式）：
+        pbkdf2_sha256$260000$<盐的十六进制>$<摘要的十六进制>
+
+    两个关键设计：
+      1. 盐（salt）：每个用户一份随机盐。没有盐的话，两个人都用 "123456"
+         会算出完全相同的哈希，攻击者预先算好一张"常见密码 → 哈希"的表
+         （彩虹表），一撞就出来了。加了盐，同一个密码也会算出不同结果。
+      2. 慢哈希：迭代 26 万次。校验一次 0.1 秒对人无所谓，
+         对"每秒试几亿次"的破解机器就是把成本放大了 26 万倍。
+
+    用 secrets.token_hex 而不是 random：random 是可预测的伪随机，
+    secrets 用的是操作系统提供的密码学安全随机源。
+    """
+    salt = secrets.token_hex(16)          # 16 字节盐 → 32 位十六进制字符
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",                          # 摘要算法
+        password.encode("utf-8"),          # 密码要先转成字节
+        salt.encode("utf-8"),              # 盐同样要转字节
+        PBKDF2_ROUNDS,
+    ).hex()
+    return f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt}${digest}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """
+    校验密码是否正确。
+
+    做法：从存储串里把"算法、迭代次数、盐"取出来，用同样的参数把用户
+    输入的密码算一遍，再和存着的摘要比对。
+
+    三个容易被写错的地方：
+      1. 一定用 hmac.compare_digest 比对，不能用 ==，否则会有时序攻击
+      2. 存储串格式不对（被人手工改坏、老数据）时直接返回 False，不能抛异常，
+         否则一条烂数据能让整个登录接口 500
+      3. 迭代次数从存储串里读，而不是用常量 PBKDF2_ROUNDS ——
+         这样将来调大迭代次数时，老用户的密码依然能登录
+    """
+    try:
+        algo, rounds_str, salt, digest = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        rounds = int(rounds_str)
+    except (ValueError, AttributeError):
+        return False
+
+    computed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt.encode("utf-8"), rounds
+    ).hex()
+    return hmac.compare_digest(computed, digest)
+
+
+def user_token(user_id: int) -> str:
+    """
+    给"用户 id"算一个签名，用来证明这个 Cookie 是本站签发的。
+
+    为什么不能直接在 Cookie 里写 "1"？
+      因为 Cookie 存在用户浏览器里，用户完全可以把它改成 "2"，
+      那就变成"我登录一次，就能看别人的书架"。
+      加上签名后，改 id 就签不上名，服务端一验就知道是伪造的。
+
+    签名 = HMAC-SHA256(密钥, "user-<id>")。
+    因为只有服务端知道 SECRET_KEY，用户算不出正确的签名。
+    """
+    return hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"user-{user_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def make_user_cookie(user_id: int) -> str:
+    """拼出 Cookie 的值，格式 "<用户id>.<签名>"，例如 "3.9f2a..." """
+    return f"{user_id}.{user_token(user_id)}"
+
+
+def get_current_user(request: Request, db: Session) -> User | None:
+    """
+    从 Cookie 里认出"当前登录的是谁"。认不出来就返回 None（当作游客）。
+
+    这函数在几乎每个页面都要调用，所以对异常必须极度宽容：
+    Cookie 缺失、格式不对、签名不对、用户已被删除 —— 一律返回 None，
+    绝不允许抛异常，否则一个脏 Cookie 能让整站 500。
+
+    注意：这里的 db 是路由自己的会话，不用另开一个，
+    保证"查用户"和"查书架"看到的是同一份数据。
+    """
+    raw = request.cookies.get(USER_COOKIE, "")
+    if not raw or "." not in raw:
+        return None
+
+    user_id_str, _, signature = raw.partition(".")
+    if not user_id_str.isdigit():
+        return None
+
+    user_id = int(user_id_str)
+    # 先验签，再查库：签名不对就没必要浪费一次数据库查询
+    if not hmac.compare_digest(signature, user_token(user_id)):
+        return None
+
+    return db.get(User, user_id)
+
+
+def render(
+    request: Request,
+    template_name: str,
+    context: dict | None = None,
+    user: User | None = None,
+    status_code: int = 200,
+):
+    """
+    统一的页面渲染函数，包一层 templates.TemplateResponse。
+
+    为什么要包这一层？
+      导航栏每个页面都要显示"当前登录的用户名 / 登录入口"，
+      如果靠每个路由自己往 context 里塞 current_user，早晚会漏一个，
+      那一页的导航就变成"明明登录了却显示登录按钮"。
+
+      包一层之后，current_user 由这里统一注入，模板里永远能直接用它。
+
+    参数 user：由路由先算好传进来（路由本来就有 db 会话，避免重复查库）。
+    """
+    ctx = dict(context or {})
+    # 用 setdefault：万一某个路由想显式覆盖，也允许
+    ctx.setdefault("current_user", user)
+    return templates.TemplateResponse(
+        request, template_name, ctx, status_code=status_code
+    )
+
+
+
 
 # FastAPI 应用对象，title 会显示在 /docs 文档页面的标题上
 app = FastAPI(title="mini读书")
@@ -332,14 +497,17 @@ async def admin_guard(request: Request, call_next):
 # 后台登录 / 登出
 # ---------------------------------------------------------------------------
 @app.get("/admin/login")
-def admin_login_form(request: Request):
+def admin_login_form(request: Request, db: Session = Depends(get_db)):
     """显示登录表单。已经登录过的话直接送回后台，省一次输入"""
     if is_admin(request):
         return RedirectResponse(url="/admin", status_code=303)
 
     nxt = _safe_next(request.query_params.get("next", "/admin"))
-    return templates.TemplateResponse(
-        request, "admin_login.html", {"next": nxt, "error": None}
+    return render(
+        request,
+        "admin_login.html",
+        {"next": nxt, "error": None},
+        user=get_current_user(request, db),
     )
 
 
@@ -348,6 +516,7 @@ def admin_login(
     request: Request,
     password: str = Form(..., min_length=1, max_length=200),
     next: str = Form("/admin"),
+    db: Session = Depends(get_db),
 ):
     """校验口令：对了发凭证，错了留在原页并给出提示"""
     nxt = _safe_next(next)
@@ -355,10 +524,11 @@ def admin_login(
     if not hmac.compare_digest(password, ADMIN_PASSWORD):
         # 401 而不是 403：含义是"你还没证明自己是谁"，正好对应登录失败
         # 状态码给 401，但页面还是正常渲染登录表单，用户能直接重试
-        return templates.TemplateResponse(
+        return render(
             request,
             "admin_login.html",
             {"next": nxt, "error": "口令不正确，请重新输入"},
+            user=get_current_user(request, db),
             status_code=401,
         )
 
@@ -384,6 +554,244 @@ def admin_logout():
     # delete_cookie 的本质是"写一个过期时间为过去时间的同名 Cookie"，
     # 浏览器收到就把它清了。路径必须和当初设置时一致，否则删不掉。
     response.delete_cookie(ADMIN_COOKIE, path="/")
+    return response
+
+
+# ---------------------------------------------------------------------------
+# 路由 0：用户注册 / 登录 / 登出
+# ---------------------------------------------------------------------------
+# 这一组是"读者账号"，和上面的"后台管理口令"是两套完全独立的身份：
+#   后台口令  → 一个人（站长），只为了能改内容
+#   用户账号  → 很多人，只为了保存自己的书架和进度
+# 两者用不同的 Cookie，互不干扰：普通读者登录了也进不了后台，反之亦然。
+
+# 登录失败时拿来"陪跑"的假哈希。
+# 作用：即使查不到这个用户名，也照样跑一遍 26 万次 PBKDF2，
+# 让"用户不存在"和"密码错了"耗时接近。
+# 否则攻击者能靠响应时间判断哪些用户名是真的（这叫账号枚举）。
+_DUMMY_HASH = f"pbkdf2_sha256${PBKDF2_ROUNDS}${'0' * 32}${'0' * 64}"
+
+
+def _safe_path(target: str, default: str = "/shelf") -> str:
+    """
+    校验"登录后跳哪去"，防开放重定向。
+
+    只认以单个 / 开头的站内路径：
+      "/shelf"             ✓
+      "//evil.com"         ✗ 浏览器会把 //evil.com 当成协议相对 URL，跳到外站
+      "https://evil.com"   ✗
+    """
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return default
+
+
+def _merge_anonymous_data(request: Request, db: Session, user: User) -> int:
+    """
+    把"登录前存在 Cookie 里的书架和进度"并入账号，返回并入的书本数。
+
+    为什么需要这一步？
+      老用户可能一直在用 Cookie 版书架，突然要登录才能同步。
+      如果不搬，他一点登录，原来收藏的书全"消失"了——体验上非常糟糕。
+      这类"旧数据迁移"在真实系统里极其常见（换存储、换表结构都要做）。
+
+    三条规则：
+      1. 只增不覆盖：账号里已有的收藏、已有的进度一律不动
+      2. 校验数据真实性：书/章节必须真的存在，Cookie 是可以被手工改的
+      3. 数量设上限：Cookie 是客户端数据，理论上可以塞几千个 id，
+         不设上限等于给数据库开了个批量写入的口子
+    """
+    ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))[:200]
+    progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+
+    if not ids and not progress:
+        return 0
+
+    # 账号里已有的收藏，用来做去重（一次查完，别在循环里查库）
+    owned = {
+        row.book_id
+        for row in db.query(ShelfItem).filter(ShelfItem.user_id == user.id).all()
+    }
+
+    added = 0
+    for book_id in ids:
+        if book_id in owned:
+            continue
+        if db.get(Book, book_id) is None:   # 书已被删除，跳过
+            continue
+        db.add(ShelfItem(user_id=user.id, book_id=book_id))
+        added += 1
+
+    # 进度：账号里已有这本书的进度就不动，避免"刚读到第 5 章被旧 Cookie 打回第 1 章"
+    done = {
+        row.book_id
+        for row in db.query(ReadingProgress)
+        .filter(ReadingProgress.user_id == user.id)
+        .all()
+    }
+    for book_id, chapter_id in progress.items():
+        if book_id in done:
+            continue
+        chapter = db.get(Chapter, chapter_id)
+        if chapter is None or chapter.book_id != book_id:   # 章节不属于这本书 → 脏数据
+            continue
+        db.add(
+            ReadingProgress(user_id=user.id, book_id=book_id, chapter_id=chapter_id)
+        )
+
+    db.commit()
+    return added
+
+
+def _clear_anonymous_cookies(response) -> None:
+    """
+    迁移完成后把旧 Cookie 清掉。
+
+    为什么必须清？如果留着，用户下次以"游客"身份访问（比如退出登录后），
+    会看到一份"上一个账号的书架"，既困惑又有隐私问题。
+    """
+    response.delete_cookie(SHELF_COOKIE, path="/")
+    response.delete_cookie(PROGRESS_COOKIE, path="/")
+
+
+def _login_response(request: Request, user: User, db: Session, nxt: str):
+    """
+    登录/注册成功后的统一收尾：发凭证 → 迁移旧数据 → 跳转。
+
+    三个步骤的顺序有讲究：
+      1. 先发凭证：保证即使后面迁移出问题，用户也至少是"登录成功"的状态
+      2. 再迁移：此时才需要知道"现在是谁"
+      3. 最后清 Cookie：迁移完立刻把临时数据删掉，避免重复迁移
+    """
+    _merge_anonymous_data(request, db, user)
+
+    response = RedirectResponse(url=nxt, status_code=303)
+    response.set_cookie(
+        key=USER_COOKIE,
+        value=make_user_cookie(user.id),
+        max_age=USER_COOKIE_MAX_AGE,
+        httponly=True,          # 禁止 JS 读取，降低 XSS 偷走会话的风险
+        samesite="lax",         # 缓解 CSRF：跨站 POST 不会带上它
+        secure=_is_https(request),
+    )
+    _clear_anonymous_cookies(response)
+    return response
+
+
+@app.get("/register")
+def register_form(request: Request, db: Session = Depends(get_db)):
+    """显示注册表单"""
+    user = get_current_user(request, db)
+    if user:
+        return RedirectResponse(url="/shelf", status_code=303)
+
+    nxt = _safe_path(request.query_params.get("next", "/shelf"))
+    return render(
+        request, "auth.html", {"mode": "register", "next": nxt, "error": None}, user=user
+    )
+
+
+@app.post("/register")
+def register(
+    request: Request,
+    username: str = Form(..., max_length=32),
+    password: str = Form(..., max_length=64),
+    password2: str = Form(""),
+    next: str = Form("/shelf"),
+    db: Session = Depends(get_db),
+):
+    """处理注册：校验格式 → 查重名 → 存哈希 → 自动登录"""
+    nxt = _safe_path(next)
+    name = username.strip()
+
+    def fail(msg: str):
+        # 状态码用 400：请求本身格式合法，是"业务规则不允许"，不是语法错误
+        return render(
+            request,
+            "auth.html",
+            {"mode": "register", "next": nxt, "error": msg, "username": name},
+            status_code=400,
+        )
+
+    if not USERNAME_RE.fullmatch(name):
+        return fail("用户名需为 3–20 位中文、字母、数字、下划线或短横线")
+    if len(password) < 6:
+        return fail("密码至少 6 位")
+    if password != password2:
+        return fail("两次输入的密码不一致")
+
+    # 先查一次给出友好提示。
+    # 但注意：仅靠这一步防不住并发重名，真正的保险是数据库的 unique 约束，
+    # 下面 commit 时也要接住 IntegrityError。
+    if db.query(User).filter(User.username == name).first():
+        return fail("这个用户名已经被注册了，换一个试试")
+
+    user = User(username=name, password_hash=hash_password(password))
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        # 两个请求同时注册同一个名字，数据库会拒绝第二条
+        db.rollback()
+        return fail("这个用户名已经被注册了，换一个试试")
+
+    db.refresh(user)   # commit 后刷新，拿到自增的 id
+    return _login_response(request, user, db, nxt)
+
+
+@app.get("/login")
+def login_form(request: Request, db: Session = Depends(get_db)):
+    """显示登录表单"""
+    user = get_current_user(request, db)
+    if user:
+        return RedirectResponse(url="/shelf", status_code=303)
+
+    nxt = _safe_path(request.query_params.get("next", "/shelf"))
+    return render(
+        request, "auth.html", {"mode": "login", "next": nxt, "error": None}, user=user
+    )
+
+
+@app.post("/login")
+def login(
+    request: Request,
+    username: str = Form(..., max_length=32),
+    password: str = Form(..., max_length=64),
+    next: str = Form("/shelf"),
+    db: Session = Depends(get_db),
+):
+    """处理登录：查用户 → 校验密码 → 发凭证"""
+    nxt = _safe_path(next)
+    name = username.strip()
+
+    user = db.query(User).filter(User.username == name).first()
+
+    # 用户不存在时也跑一次哈希（用假哈希），让耗时保持一致，防账号枚举
+    ok = verify_password(password, user.password_hash if user else _DUMMY_HASH)
+
+    if not user or not ok:
+        # 提示语刻意不区分"用户不存在"和"密码错误"：
+        # 区分开就等于告诉攻击者"这个用户名是真的，继续试密码吧"
+        return render(
+            request,
+            "auth.html",
+            {
+                "mode": "login",
+                "next": nxt,
+                "error": "用户名或密码不正确",
+                "username": name,
+            },
+            status_code=401,
+        )
+
+    return _login_response(request, user, db, nxt)
+
+
+@app.post("/logout")
+def logout():
+    """退出登录：删会话 Cookie，回首页"""
+    response = RedirectResponse(url="/", status_code=303)
+    response.delete_cookie(USER_COOKIE, path="/")
     return response
 
 
@@ -456,7 +864,10 @@ def index(
     #
     # 第三个参数是"上下文"，也就是模板里能直接使用的变量名：
     #   index.html 里写 {% for b in books %}，这里的 books 就是它
-    return templates.TemplateResponse(
+    #
+    # render() 是本项目自己的封装（见文件上方），多干了一件事：
+    # 把当前登录用户顺手塞进上下文，导航栏靠它决定显示"用户名"还是"登录"。
+    return render(
         request,
         "index.html",
         {
@@ -466,6 +877,7 @@ def index(
             "total_pages": total_pages,
             "total": total,            # 命中总条数
         },
+        user=get_current_user(request, db),
     )
 
 
@@ -477,6 +889,9 @@ def index(
 # 因为类型注解写的是 int，如果用户访问 /book/abc 会自动返回 422 参数校验错误。
 @app.get("/book/{book_id}")
 def book_detail(request: Request, book_id: int, db: Session = Depends(get_db)):
+    # 先认人：登录了就用数据库里的书架，没登录就用 Cookie 里的
+    user = get_current_user(request, db)
+
     # 按主键查询一本书，等价 SQL：SELECT * FROM books WHERE id = ?;
     # 注意这里是 db.get()，不是 db.query(Book).get()：
     # 后者是 SQLAlchemy 1.x 的老 API，2.x 起标记为 legacy 会持续告警。
@@ -485,8 +900,8 @@ def book_detail(request: Request, book_id: int, db: Session = Depends(get_db)):
     # 防御性判断：书不存在时直接返回友好的 404 页面，
     # 否则后面的模板里访问 book.title 会抛出 NoneType 异常，变成 500。
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request, "404.html", {"msg": "这本书不存在"}, user=user, status_code=404
         )
 
     # 查询这本书的所有章节，并按 sort 字段升序排列
@@ -500,16 +915,17 @@ def book_detail(request: Request, book_id: int, db: Session = Depends(get_db)):
     )
 
     # 判断这本书是否已在书架里，用来决定详情页显示"加入书架"还是"已在书架"
-    shelf_ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+    in_shelf = book_id in shelf_book_ids(request, db, user)
 
-    return templates.TemplateResponse(
+    return render(
         request,
         "book_detail.html",
         {
             "book": book,
             "chapters": chapters,
-            "in_shelf": book_id in shelf_ids,
+            "in_shelf": in_shelf,
         },
+        user=user,
     )
 
 
@@ -518,11 +934,13 @@ def book_detail(request: Request, book_id: int, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 @app.get("/read/{chapter_id}")
 def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+
     # 按主键查章节，查不到返回 404
     chapter = db.get(Chapter, chapter_id)
     if chapter is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        return render(
+            request, "404.html", {"msg": "这个章节不存在"}, user=user, status_code=404
         )
 
     # 通过 relationship 直接拿到所属的书（SQLAlchemy 自动帮你做了关联查询）
@@ -548,7 +966,7 @@ def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db
 
     # 把计算好的 prev_id / next_id 一起传给模板，
     # read.html 里用 {% if prev_id %} 决定要不要显示"上一章"链接
-    response = templates.TemplateResponse(
+    response = render(
         request,
         "read.html",
         {
@@ -557,37 +975,138 @@ def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db
             "prev_id": prev_id,
             "next_id": next_id,
         },
+        user=user,
     )
 
-    # 顺手记下"这本书读到第几章"，存进 Cookie（阅读记录）。
-    # 只写 Cookie 不用查库，所以放在返回前最后一步，逻辑最清楚。
-    progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
-    progress[book.id] = chapter.id
-    _set_cookie(response, PROGRESS_COOKIE, dump_progress(progress), secure=_is_https(request))
+    # 顺手记下"这本书读到第几章"。
+    # 登录用户写数据库，游客写 Cookie —— 这就是本阶段的"双轨存储"。
+    record_progress(request, db, user, book.id, chapter.id, response)
     return response
 
 
 # ---------------------------------------------------------------------------
-# 书架与阅读记录（无账号版本：存 Cookie）
+# 书架与阅读记录：双轨存储（登录 → 数据库，游客 → Cookie）
 # ---------------------------------------------------------------------------
-# 为什么用 Cookie 而不是数据库？
-#   书架是"这台设备上这个人的偏好"，不需要登录就能用，也不需要建表。
-#   缺点也明显：换浏览器、清 Cookie 就没了——这正好是下一步升级成"用户账号"的动机。
+# 阶段 15 之前这里只有 Cookie 一套。现在改成"两条腿走路"，为什么？
 #
-# Cookie 里存什么（都是极简字符串，避免超长和特殊字符）：
+#   游客（没注册）：还是要能收藏、能记进度，否则一进来就要登录，人会跑光。
+#                  这类"先让人用起来，再让他注册"的设计叫渐进式注册。
+#   登录用户：     数据进数据库，换设备、换浏览器都在，这才是账号的价值。
+#
+# Cookie 里存什么（游客用）：
 #   书架   mini_shelf     = "1.3.5"      点号分隔的书 id
 #   进度   mini_progress  = "1-2.3-5"    每项是 书id-章节id，点号分隔
-# 注意：Cookie 的值不能包含分号，按规范逗号也不该用，所以这里用点号和短横线做分隔符。
+# 注意：Cookie 的值不能包含分号，按规范逗号也不该用，所以用点号和短横线做分隔符。
+#
+# 两条轨道的写入时机不同，但"读"的逻辑完全一样：
+# 下面三个函数（shelf_book_ids / progress_map / record_progress）就是那个统一出口，
+# 页面代码只管调用，不用关心数据到底存在哪里。
+
+
+def shelf_book_ids(request: Request, db: Session, user: User | None) -> list[int]:
+    """
+    取"当前这个人书架里的书 id 列表"。
+
+    登录了 → 查 shelf_items 表，按收藏先后排序（id 递增 ≈ 收藏顺序）
+    没登录 → 解析 Cookie
+
+    两者的返回类型一致，所以调用方（详情页、书架页）不需要 if/else 两套代码。
+    """
+    if user is None:
+        return parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
+
+    rows = (
+        db.query(ShelfItem)
+        .filter(ShelfItem.user_id == user.id)
+        .order_by(ShelfItem.id)
+        .all()
+    )
+    return [row.book_id for row in rows]
+
+
+def progress_map(request: Request, db: Session, user: User | None) -> dict[int, int]:
+    """取"每本书读到第几章"的映射 {书id: 章节id}。登录查库，游客读 Cookie。"""
+    if user is None:
+        return parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+
+    rows = (
+        db.query(ReadingProgress)
+        .filter(ReadingProgress.user_id == user.id)
+        .all()
+    )
+    return {row.book_id: row.chapter_id for row in rows}
+
+
+def record_progress(
+    request: Request,
+    db: Session,
+    user: User | None,
+    book_id: int,
+    chapter_id: int,
+    response,
+) -> None:
+    """
+    记录"这本书读到了第几章"，顺便把结果挂到返回的 response 上。
+
+    登录用户：INSERT 或 UPDATE 一行（一个用户一本书只保留一条最新进度）
+    游客    ：把整个映射重新编码，写回 Cookie
+    """
+    if user is None:
+        progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+        progress[book_id] = chapter_id
+        _set_cookie(
+            response,
+            PROGRESS_COOKIE,
+            dump_progress(progress),
+            secure=_is_https(request),
+        )
+        return
+
+    row = (
+        db.query(ReadingProgress)
+        .filter(ReadingProgress.user_id == user.id)
+        .filter(ReadingProgress.book_id == book_id)
+        .first()
+    )
+    if row is None:
+        db.add(
+            ReadingProgress(
+                user_id=user.id, book_id=book_id, chapter_id=chapter_id
+            )
+        )
+    else:
+        row.chapter_id = chapter_id   # updated_at 由模型里的 onupdate 自动刷新
+    db.commit()
 
 
 @app.post("/shelf/{book_id}")
 def add_to_shelf(book_id: int, request: Request, db: Session = Depends(get_db)):
-    """把一本书加入书架"""
+    """把一本书加入书架（登录写库，游客写 Cookie）"""
+    user = get_current_user(request, db)
+
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request, "404.html", {"msg": "这本书不存在"}, user=user, status_code=404
         )
+
+    if user is not None:
+        # 已经收藏过就什么都不做。注意这里没有依赖"先查再插"，
+        # 因为并发点击时两个请求可能同时通过检查；
+        # 真正的兜底是表上的唯一约束（uq_shelf_user_book），下面接住它即可。
+        exists = (
+            db.query(ShelfItem)
+            .filter(ShelfItem.user_id == user.id)
+            .filter(ShelfItem.book_id == book_id)
+            .first()
+        )
+        if exists is None:
+            db.add(ShelfItem(user_id=user.id, book_id=book_id))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()   # 别人抢先插了同一行，等于已经收藏，忽略即可
+        return RedirectResponse(url=f"/book/{book_id}", status_code=303)
 
     ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
 
@@ -602,8 +1121,19 @@ def add_to_shelf(book_id: int, request: Request, db: Session = Depends(get_db)):
 
 
 @app.post("/shelf/{book_id}/remove")
-def remove_from_shelf(book_id: int, request: Request):
-    """把一本书移出书架"""
+def remove_from_shelf(
+    book_id: int, request: Request, db: Session = Depends(get_db)
+):
+    """把一本书移出书架（登录删库，游客改 Cookie）"""
+    user = get_current_user(request, db)
+
+    if user is not None:
+        db.query(ShelfItem).filter(ShelfItem.user_id == user.id).filter(
+            ShelfItem.book_id == book_id
+        ).delete()
+        db.commit()
+        return RedirectResponse(url="/shelf", status_code=303)
+
     ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
     ids = [i for i in ids if i != book_id]
 
@@ -615,8 +1145,9 @@ def remove_from_shelf(book_id: int, request: Request):
 @app.get("/shelf")
 def shelf(request: Request, db: Session = Depends(get_db)):
     """我的书架：列出收藏的书 + 上次读到哪一章"""
-    ids = parse_shelf(request.cookies.get(SHELF_COOKIE, ""))
-    progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
+    user = get_current_user(request, db)
+    ids = shelf_book_ids(request, db, user)
+    progress = progress_map(request, db, user)
 
     entries = []
     if ids:
@@ -627,10 +1158,11 @@ def shelf(request: Request, db: Session = Depends(get_db)):
         for book_id in ids:
             book = by_id.get(book_id)
             if book is None:
-                continue  # 书已被删除，Cookie 里的旧 id 直接跳过，不报错
+                continue  # 书已被删除，但收藏记录还在，直接跳过，不报错
 
             # 找这本书上次读到的章节，并校验它确实属于这本书
-            # （避免书被换成别的章节 id 后跳错地方）
+            # （避免书被换成别的章节 id 后跳错地方，
+            #  也避免 reading_progress 里残留的脏章节 id 把页面带歪）
             chapter = None
             chapter_id = progress.get(book_id)
             if chapter_id:
@@ -640,8 +1172,11 @@ def shelf(request: Request, db: Session = Depends(get_db)):
 
             entries.append({"book": book, "chapter": chapter})
 
-    return templates.TemplateResponse(
-        request, "shelf.html", {"entries": entries, "count": len(entries)}
+    return render(
+        request,
+        "shelf.html",
+        {"entries": entries, "count": len(entries)},
+        user=user,
     )
 
 
@@ -659,7 +1194,9 @@ def admin_home(request: Request, db: Session = Depends(get_db)):
     """后台首页：列出所有书籍，并提供"新增书籍"的表单"""
     # 按 id 升序，让最新添加的书排在列表末尾，方便确认刚加的书
     books = db.query(Book).order_by(Book.id).all()
-    return templates.TemplateResponse(request, "admin.html", {"books": books})
+    return render(
+        request, "admin.html", {"books": books}, user=get_current_user(request, db)
+    )
 
 
 @app.post("/admin/book")
@@ -704,12 +1241,13 @@ def create_book(
 @app.get("/admin/book/{book_id}/edit")
 def admin_book_edit_form(request: Request, book_id: int, db: Session = Depends(get_db)):
     """显示"编辑书籍"的表单，输入框里预填当前的书籍信息"""
+    user = get_current_user(request, db)
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request, "404.html", {"msg": "这本书不存在"}, user=user, status_code=404
         )
-    return templates.TemplateResponse(request, "admin_book_edit.html", {"book": book})
+    return render(request, "admin_book_edit.html", {"book": book}, user=user)
 
 
 @app.post("/admin/book/{book_id}/edit")
@@ -728,8 +1266,12 @@ def update_book(
     """处理"编辑书籍"表单提交"""
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这本书不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
 
     book.title = title.strip()
@@ -757,8 +1299,12 @@ def delete_book(book_id: int, request: Request, db: Session = Depends(get_db)):
     """删除一本书：连带它的所有章节和封面文件一起清掉"""
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这本书不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
 
     # 顺序很重要：先删章节，再删书。
@@ -783,13 +1329,18 @@ def admin_chapter_edit_form(
     """显示"编辑章节"的表单"""
     chapter = db.get(Chapter, chapter_id)
     if chapter is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这个章节不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
-    return templates.TemplateResponse(
+    return render(
         request,
         "admin_chapter_edit.html",
         {"chapter": chapter, "book": chapter.book},
+        user=get_current_user(request, db),
     )
 
 
@@ -804,8 +1355,12 @@ def update_chapter(
     """处理"编辑章节"表单提交（只改标题和正文，不改章节序号）"""
     chapter = db.get(Chapter, chapter_id)
     if chapter is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这个章节不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
 
     chapter.title = title.strip()
@@ -821,8 +1376,12 @@ def delete_chapter(chapter_id: int, request: Request, db: Session = Depends(get_
     """删除一个章节（只删这一章，不影响别的章节和书）"""
     chapter = db.get(Chapter, chapter_id)
     if chapter is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这个章节不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这个章节不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
 
     book_id = chapter.book_id   # 先记下来，删完对象就取不到了
@@ -843,8 +1402,12 @@ def admin_chapter_list(request: Request, book_id: int, db: Session = Depends(get
     """
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这本书不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
 
     chapters = (
@@ -853,8 +1416,11 @@ def admin_chapter_list(request: Request, book_id: int, db: Session = Depends(get
         .order_by(Chapter.sort)
         .all()
     )
-    return templates.TemplateResponse(
-        request, "admin_chapters.html", {"book": book, "chapters": chapters}
+    return render(
+        request,
+        "admin_chapters.html",
+        {"book": book, "chapters": chapters},
+        user=get_current_user(request, db),
     )
 
 
@@ -863,10 +1429,16 @@ def admin_chapter_form(request: Request, book_id: int, db: Session = Depends(get
     """显示"给某本书新增章节"的表单"""
     book = db.get(Book, book_id)
     if book is None:
-        return templates.TemplateResponse(
-            request, "404.html", {"msg": "这本书不存在"}, status_code=404
+        return render(
+            request,
+            "404.html",
+            {"msg": "这本书不存在"},
+            user=get_current_user(request, db),
+            status_code=404,
         )
-    return templates.TemplateResponse(request, "admin_chapter.html", {"book": book})
+    return render(
+        request, "admin_chapter.html", {"book": book}, user=get_current_user(request, db)
+    )
 
 
 @app.post("/admin/book/{book_id}/chapter")
