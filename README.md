@@ -13,8 +13,9 @@
 - 封面图：后台上传（jpg/png/webp/gif，≤2MB，uuid 重命名防覆盖），换图自动清理旧文件，没有封面时显示书名首字占位块
 - 后台口令保护：未登录访问 `/admin` 一律跳登录页（中间件按路径前缀默认拒绝），凭证用 HMAC 摘要而非明文密码
 - 书或章节不存在时返回友好 404 页面
-- 自动化测试：109 条接口用例 + 14 条 Playwright 端到端用例
+- 自动化测试：115 条接口用例 + 14 条 Playwright 端到端用例
 - 可部署：`requirements.txt` 锁依赖 + `deploy/deploy.sh` 一键部署 + Nginx 反向代理 + systemd / supervisord 进程守护
+- 可上 HTTPS：`deploy/enable-https.sh` 一条命令签 Let's Encrypt 证书，HTTP 全量 301 跳转、HSTS 与安全头，**Cookie 按协议自动加 Secure**
 
 ## 本地运行
 
@@ -49,10 +50,10 @@ python -m playwright install chromium   # 首次跑端到端用例前执行一�
 
 python -m pytest -m "not e2e"   # 只跑接口用例，约 5 秒
 python -m pytest -m e2e         # 只跑端到端用例，约 30 秒
-python -m pytest                # 全部 123 条
+python -m pytest                # 全部 129 条
 ```
 
-- **109 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错。使用内存数据库，不会改动本地的 `novel.db`。
+- **115 条接口用例**（`pytest` + `TestClient`）：覆盖正常场景、首末章导航边界、400 / 401 / 404 / 422 异常、后台表单提交与数据联动、编辑与级联删除、封面上传（非法格式 / 超 2MB / 换图清理旧文件）、后台越权拦截（陌生人 / 伪造 Cookie / 匿名删书 / 退出）、搜索命中与未命中、分页偏移与页码越界、阅读设置页面契约、书架 Cookie 流程与脏数据容错。使用内存数据库，不会改动本地的 `novel.db`。
 - **14 条端到端用例**（`pytest` + `Playwright`）：真开 Chromium 浏览器，覆盖「首页→详情→阅读」核心旅程、下一章跳转、字号调节、夜间主题、刷新后设置保留（localStorage）、加入书架并刷新仍在、书架显示阅读进度、搜索流程、后台编辑书名与 confirm 弹窗删除、口令登录与浏览器内真实退出。用例会自建临时服务（动态空闲端口 + 临时数据库 + 后台线程），不依赖手动启动的 8000 端口。
 
 > `playwright` 版本锁在 `1.65.2`，它对应的浏览器内核是 `chromium-1255`。换版本会报 `Executable doesn't exist`，需重新执行 `playwright install chromium`。
@@ -76,6 +77,8 @@ sudo ADMIN_PASSWORD='换成你的强口令' bash deploy/deploy.sh
 | `deploy/nginx.conf` | Nginx 反代 + 静态文件 + 5MB 上传上限 |
 | `deploy/novels-site.service` | systemd 守护单元 |
 | `deploy/supervisord.conf` | 无 systemd 环境（Docker）的守护配置 |
+| `deploy/enable-https.sh` | 一键开启 HTTPS（certbot 签证书 + 自动改 Nginx） |
+| `deploy/nginx-https.conf` | HTTPS 配置模板（443 + 强制跳转 + HSTS + 安全头） |
 
 完整步骤、验证清单、故障排查（502 / 413 / 静态 404 / 端口占用）见 **[DEPLOY.md](DEPLOY.md)**。
 

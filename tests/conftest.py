@@ -102,8 +102,11 @@ def _client_factory(db_session_factory):
     # 因为 main.py 里 Depends(get_db) 用的就是它
     app.dependency_overrides[models.get_db] = override_get_db
 
-    def make(as_admin: bool = True):
-        test_client = TestClient(app)
+    def make(as_admin: bool = True, base_url: str = "http://testserver"):
+        # base_url 决定 request.url.scheme：
+        #   传 "https://testserver" 就等价于"用户是从 HTTPS 进来的"，
+        #   用来验证 Cookie 的 Secure 标记有没有正确加上（见 test_https_cookie.py）
+        test_client = TestClient(app, base_url=base_url)
         if as_admin:
             # 直接塞一个合法的管理员凭证 Cookie，跳过"输密码"这一步。
             # 这样既有的 41 条后台用例一行都不用改，
@@ -138,5 +141,19 @@ def client_anon(_client_factory):
     才能验证"未登录 → 被拦到登录页"这条路径。
     """
     test_client = _client_factory(as_admin=False)
+    with test_client:
+        yield test_client
+
+
+@pytest.fixture()
+def client_https(_client_factory):
+    """
+    "走 HTTPS"的测试客户端 —— 用来验证 Secure Cookie。
+
+    TestClient 并不会真的建立 TLS 连接，它只是把请求的 scheme 标成 https。
+    对我们的代码来说这就够了：_is_https() 判断的正是 scheme / X-Forwarded-Proto，
+    不需要真证书也能覆盖这段逻辑。
+    """
+    test_client = _client_factory(as_admin=False, base_url="https://testserver")
     with test_client:
         yield test_client

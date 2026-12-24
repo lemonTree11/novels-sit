@@ -98,7 +98,27 @@ def dump_progress(mapping: dict[int, int]) -> str:
     return ".".join(f"{book_id}-{chapter_id}" for book_id, chapter_id in mapping.items())
 
 
-def _set_cookie(response, key: str, value: str) -> None:
+def _is_https(request: Request) -> bool:
+    """
+    判断"用户这次访问是不是走的 HTTPS"。
+
+    为什么要单独判断，而不是写死 False：
+      Cookie 的 secure 标记如果永远开，本地 http 调试时浏览器根本不收这个 Cookie，
+      功能全废；如果永远关，上线 HTTPS 后凭证仍然可能被明文链路泄露。
+
+    两种判断方式，缺一不可：
+      1. request.url.scheme —— 直连 HTTPS 时是 "https"；
+         走 Nginx 反代时要靠 uvicorn 的 --proxy-headers 把 X-Forwarded-Proto 转进来
+      2. 直接读 X-Forwarded-Proto 头 —— 兜底，避免忘了加 --proxy-headers 就失效
+         （多个代理串联时该头可能是 "https, http"，只取第一段）
+    """
+    if request.url.scheme == "https":
+        return True
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    return forwarded.split(",")[0].strip().lower() == "https"
+
+
+def _set_cookie(response, key: str, value: str, secure: bool = False) -> None:
     """
     统一的 Cookie 写入封装，避免每个路由都重复写一堆参数。
 
@@ -106,6 +126,8 @@ def _set_cookie(response, key: str, value: str) -> None:
       max_age  —— 有效期（秒）。不设的话关掉浏览器就没了
       httponly —— 禁止网页里的 JS 读取这个 Cookie（降低 XSS 偷数据的风险）
       samesite —— 只在本站请求时发送，缓解跨站请求伪造（CSRF）
+      secure   —— 只在 HTTPS 链路上发送。走 HTTPS 时务必开启，
+                  否则 Cookie 可能随明文请求泄露（中间人可直接拿走凭证）
     """
     response.set_cookie(
         key=key,
@@ -113,6 +135,7 @@ def _set_cookie(response, key: str, value: str) -> None:
         max_age=COOKIE_MAX_AGE,
         httponly=True,
         samesite="lax",
+        secure=secure,
     )
 
 
@@ -342,12 +365,14 @@ def admin_login(
     response = RedirectResponse(url=nxt, status_code=303)
     # 凭证 Cookie 和书架 Cookie 一样设 httponly，禁止 JS 读取（防 XSS 偷凭证）。
     # samesite="lax" 顺带缓解 CSRF：别的网站发起的跨站 POST 不会带上这个 Cookie。
+    # secure：走 HTTPS 时加上，凭证只会在加密链路上传输。
     response.set_cookie(
         key=ADMIN_COOKIE,
         value=admin_token(),
         max_age=ADMIN_COOKIE_MAX_AGE,
         httponly=True,
         samesite="lax",
+        secure=_is_https(request),
     )
     return response
 
@@ -538,7 +563,7 @@ def read_chapter(request: Request, chapter_id: int, db: Session = Depends(get_db
     # 只写 Cookie 不用查库，所以放在返回前最后一步，逻辑最清楚。
     progress = parse_progress(request.cookies.get(PROGRESS_COOKIE, ""))
     progress[book.id] = chapter.id
-    _set_cookie(response, PROGRESS_COOKIE, dump_progress(progress))
+    _set_cookie(response, PROGRESS_COOKIE, dump_progress(progress), secure=_is_https(request))
     return response
 
 
@@ -572,7 +597,7 @@ def add_to_shelf(book_id: int, request: Request, db: Session = Depends(get_db)):
 
     # 操作完回到详情页，用户能看到按钮变成"已在书架"
     response = RedirectResponse(url=f"/book/{book_id}", status_code=303)
-    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids))
+    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids), secure=_is_https(request))
     return response
 
 
@@ -583,7 +608,7 @@ def remove_from_shelf(book_id: int, request: Request):
     ids = [i for i in ids if i != book_id]
 
     response = RedirectResponse(url="/shelf", status_code=303)
-    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids))
+    _set_cookie(response, SHELF_COOKIE, dump_shelf(ids), secure=_is_https(request))
     return response
 
 

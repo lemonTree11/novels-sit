@@ -216,11 +216,85 @@ sudo systemctl reload nginx
    sudo ADMIN_PASSWORD='新口令' bash deploy/deploy.sh
    ```
 2. **域名**：`nginx.conf` 里 `server_name _;` 改成 `server_name 你的域名;`
-3. **HTTPS**：现在还是 http，密码是明文传的。用 Let's Encrypt 免费证书：
-   ```bash
-   sudo apt-get install -y certbot python3-certbot-nginx
-   sudo certbot --nginx -d 你的域名     # 自动改 Nginx 配置并加 301 跳转
-   ```
+3. **HTTPS**：现在还是 http，后台口令是明文传的。下面第八节专门讲。
+
+---
+
+## 七点五、开启 HTTPS（阶段 14）
+
+### 前提（缺一条就签不下来）
+
+| 条件 | 怎么确认 |
+|---|---|
+| 有域名 | 买的域名，或免费二级域名 |
+| DNS 的 A 记录指向服务器公网 IP | `ping 你的域名` 或 `getent hosts 你的域名` 看到的是服务器 IP |
+| 服务器 80 和 443 对公网开放 | 云控制台安全组要放行；本机 `ufw status` 也要放行 |
+| 网站已经能用 `http://域名` 打开 | 先跑 `deploy.sh`，别跳过 |
+
+> 第 3 条最常被忽略：Let's Encrypt 签发证书时，会**从公网访问你服务器的 80 端口**做验证（HTTP-01）。
+> 80 不通，证书永远签不下来，报错还很难懂。
+
+### 一条命令
+
+```bash
+cd /opt/novels-site
+sudo DOMAIN=book.example.com EMAIL=me@example.com bash deploy/enable-https.sh
+```
+
+脚本会：检查域名解析 → 装 certbot → 申请证书 → 自动改 Nginx（加 ssl 指令 + http→https 301）→ 自检并打印证书到期时间。
+
+### 手动做（想理解每一步）
+
+```bash
+# 1) 装 certbot
+sudo apt-get install -y certbot python3-certbot-nginx
+
+# 2) 申请证书（--nginx 插件自动改配置）
+sudo certbot --nginx -d book.example.com --redirect --agree-tos -m me@example.com
+
+# 3) 验证
+curl -I https://book.example.com/          # 200
+curl -I http://book.example.com/           # 301 → https
+curl -sI https://book.example.com/ | grep -i strict-transport-security
+
+# 4) 确认自动续期（证书 90 天有效）
+systemctl list-timers | grep -i certbot
+sudo certbot renew --dry-run
+```
+
+如果不想让 certbot 改配置，可以自己用 `deploy/nginx-https.conf` 模板（里面有完整 443 配置和安全头），
+把 `__DOMAIN__`、`__APP_DIR__` 替换掉即可。
+
+### 上了 HTTPS 之后必须同时做的两件事
+
+这两件漏掉，等于"HTTPS 只上了个壳"：
+
+1. **Cookie 加 `Secure`** —— 浏览器只在加密链路上发送凭证。本项目已在 `main.py` 里做了：
+   通过 `_is_https(request)` 判断（先看 `request.url.scheme`，再看 `X-Forwarded-Proto` 头），
+   HTTP 下不加、HTTPS 下自动加。**判断不能写死**，写死 True 会让本地 http 调试彻底失效。
+2. **uvicorn 信任代理头** —— 启动命令里的 `--proxy-headers --forwarded-allow-ips=127.0.0.1`。
+   不加的话，Nginx 终止了 TLS，uvicorn 只看到 http，`request.url.scheme` 永远是 http。
+
+### 验证清单
+
+| 检查 | 命令 | 期望 |
+|---|---|---|
+| HTTPS 可访问 | `curl -I https://域名/` | 200，且协议 HTTP/2 |
+| HTTP 强制跳转 | `curl -I http://域名/` | 301 → `https://域名/...` |
+| HSTS 生效 | `curl -sI https://域名/ \| grep -i strict` | `max-age=31536000` |
+| 证书有效 | `echo \| openssl s_client -connect 域名:443 -servername 域名 \| openssl x509 -noout -dates` | 到期日在 90 天内、签发者是 Let's Encrypt |
+| 凭证带 Secure | `curl -si -X POST https://域名/admin/login -d 'password=口令&next=/admin' \| grep -i set-cookie` | 含 `Secure` |
+
+### HTTPS 常见故障
+
+| 现象 | 原因 | 解决 |
+|---|---|---|
+| certbot 报 `Timeout during connect` | 80 端口对公网不通（安全组/防火墙） | 放行 80；`curl -I http://域名/` 能在**外网**打开再说 |
+| 报 `DNS problem: NXDOMAIN` | 域名没解析 / 还没生效 | 等 DNS 生效（`dig 域名` 有结果） |
+| 报 `too many certificates already issued` | Let's Encrypt 频率限制（同域名每周 5 张） | 等一周，或先用 `--staging` 测试 |
+| 续期失败 | 80 端口后来被关了，或 acme-challenge 路径被 301 跳走 | 让 `/.well-known/acme-challenge/` 单独 location，且不跳转 |
+| 页面能开但登录后立刻掉登录状态 | Cookie 带了 `Secure`，但你还在用 `http://` 访问 | 统一用 `https://` 访问 |
+| 本地 `python main.py` 后书架不工作 | 反过来：本地 http 却给 Cookie 加了 Secure，浏览器拒收 | 正常，本地不该加；代码是按协议动态判断的，别写死 |
 
 ---
 
@@ -246,6 +320,22 @@ sudo systemctl reload nginx
 >    要求"零中断"就得跑多实例（Gunicorn 多 worker / 多端口 + upstream 负载均衡），这是阶段 14 的内容。
 > 2. `supervisorctl` 若要手动敲，得加 `sudo` —— socket 文件属主是 root：
 >    `sudo supervisorctl -c deploy/supervisord.runtime.conf status`
+
+**HTTPS 部分（阶段 14）的实测**：这台练习机没有域名、没有公网 IP，签不了真证书，所以用自签证书把
+TLS 链路完整跑了一遍（沙箱同样禁止绑定 443，故用 8443 承载 HTTPS、8444 承载跳转）：
+
+| 检查 | 结果 |
+|---|---|
+| HTTPS 首页 | 200，协议 **HTTP/2** |
+| TLS 版本 / 套件 | **TLSv1.3** / TLS_AES_256_GCM_SHA384 |
+| HSTS 与安全头 | `strict-transport-security: max-age=31536000`、`X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy` 全部下发 |
+| HTTP → HTTPS | 301，`Location: https://127.0.0.1:8443/` |
+| 静态文件经 HTTPS | 200 + `Cache-Control: max-age=604800` |
+| 后台登录 Cookie | 修复前 **无 Secure**；修复后 HTTPS 下带 `Secure; HttpOnly; SameSite=lax` |
+
+> 「Cookie 无 Secure」就是这轮实测查出来的真问题：HTTP 下和 HTTPS 下返回的 Set-Cookie 一模一样。
+> 修法是 `main.py` 加 `_is_https()` + 三处 Cookie 写入带 `secure=` 参数，
+> 并给 uvicorn 加 `--proxy-headers --forwarded-allow-ips=127.0.0.1`；新增 6 条用例（`tests/test_https_cookie.py`）覆盖。
 
 **踩到并解决的两个坑：**
 

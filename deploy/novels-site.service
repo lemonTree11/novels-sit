@@ -30,7 +30,9 @@ Environment="ADMIN_PASSWORD=MiniReader@2026"
 Environment="PYTHONUNBUFFERED=1"
 
 # 启动命令：单进程 uvicorn，进程守护交给 systemd
-ExecStart=__APP_DIR__/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
+# --proxy-headers --forwarded-allow-ips：信任来自本机 Nginx 的 X-Forwarded-* 头，
+#   这样 request.url.scheme 才会是 https，Cookie 的 Secure 标记才能正确加上
+ExecStart=__APP_DIR__/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
 
 # 挂了自动重启（always = 任何原因退出都拉起）
 Restart=always
