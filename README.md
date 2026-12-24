@@ -54,11 +54,14 @@ python main.py
 
 ### 读者账号（本地测试用）
 
-本地库默认没有账号，跑一次就能建出测试账号 `admin` / `admin123`（已存在则把密码重置成它）：
+本地测试账号：**`admin` / `admin123`**。新克隆的仓库里数据库是空的，跑一次下面这行就能建出来（账号已存在则把密码重置成它，忘了密码也用同一行）：
 
 ```powershell
 python create_user.py admin admin123
 ```
+
+想知道某个账号在不在，加 `--check` 只查不改：`python create_user.py admin --check`
+（库里只存 PBKDF2 哈希，原密码查不回来，只能重置。）
 
 ### 会话密钥（读者账号）
 
