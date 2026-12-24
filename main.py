@@ -9,7 +9,8 @@ main.py —— mini读书站的程序入口
 
 启动方式：
     python main.py
-然后浏览器访问 http://127.0.0.1:8000/
+然后浏览器访问 http://127.0.0.1:8010/
+（默认端口 8010，避免和本机的 casehub 抢 8000；设 PORT 环境变量可改）
 """
 
 import hashlib
@@ -2278,10 +2279,18 @@ def create_chapter(
 if __name__ == "__main__":
     import uvicorn
 
+    # 本地监听端口。为什么默认是 8010 而不是常见的 8000？
+    #   本机 8000 留给了 casehub（接口自动化练习平台，日常主项目）。
+    #   两个项目都能随时起，互不抢端口，省得每次先想"现在谁占着 8000"。
+    # 想临时换端口不用改代码，设环境变量即可：$env:PORT = "8020"; python main.py
+    # 注意：服务器上不是跑 `python main.py`，而是 `uvicorn main:app --port 8000`
+    # （见 deploy/supervisord.conf），命令行参数优先，所以这个默认值不影响部署。
+    PORT = int(os.environ.get("PORT", "8010"))
+
     # uvicorn.run 参数说明：
     #   "main:app"        第一个参数是"模块名:应用变量名"，
     #                     等价于告诉 uvicorn "去 main.py 里找名叫 app 的对象"
     #   host="127.0.0.1"  只允许本机访问；想局域网访问改成 "0.0.0.0"
-    #   port=8000         监听端口，被占用时可改成 8001
+    #   port=PORT         监听端口，来自上面的 PORT（默认 8010）
     #   reload=True       代码一改就自动重启（开发期很方便，生产环境要关掉）
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run("main:app", host="127.0.0.1", port=PORT, reload=True)
