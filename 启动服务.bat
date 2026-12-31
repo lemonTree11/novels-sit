@@ -1,35 +1,34 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
 
-rem ============================================================
-rem  miniè¯»ä¹¦ ä¸€é”®å¯åŠ¨ï¼ˆæœ¬åœ°å¼€å‘ç”¨ï¼‰
-rem  ç”¨æ³•ï¼šåŒå‡»æœ¬æ–‡ä»¶
-rem  è®¿é—®ï¼šhttp://127.0.0.1:8010/
-rem  åœæ­¢ï¼šå…³æ‰è¿™ä¸ªé»‘çª—å£å°±è¡Œï¼ˆæˆ–æŒ‰ Ctrl+Cï¼‰
-rem  è¯´æ˜ï¼šç«¯å£ 8010ï¼Œ8000 ç•™ç»™ casehubï¼Œä¸è¦æ”¹
-rem ============================================================
+set "PORT=8010"
 
-set PORT=8010
+if not exist ".venv\Scripts\python.exe" goto :novenv
 
-if not exist ".venv\Scripts\python.exe" (
-    echo [é”™è¯¯] æ‰¾ä¸åˆ°è™šæ‹Ÿç¯å¢ƒ .venv\Scripts\python.exe
-    echo        å…ˆåœ¨é¡¹ç›®æ ¹ç›®å½•æ‰§è¡Œï¼špython -m venv .venv
-    pause
-    exit /b 1
-)
-
-echo æ­£åœ¨å¯åŠ¨ miniè¯»ä¹¦ ... æµè§ˆå™¨ç¨åæ‰“å¼€ http://127.0.0.1:%PORT%/
-echo é¦–æ¬¡å¯åŠ¨çº¦ 5-10 ç§’ï¼Œçœ‹åˆ° "Uvicorn running on" å°±è¯´æ˜å¥½äº†
-echo å…³æ‰è¿™ä¸ªçª—å£ = åœæ­¢æœåŠ¡
-echo ------------------------------------------------------------
-
-rem æœåŠ¡èµ·æ¥åè‡ªåŠ¨ç”¨é»˜è®¤æµè§ˆå™¨æ‰“å¼€é¦–é¡µ
-start "" cmd /c "timeout /t 4 >nul & start http://127.0.0.1:%PORT%/"
-
-".venv\Scripts\python.exe" main.py
-
-rem èµ°åˆ°è¿™é‡Œè¯´æ˜æœåŠ¡å·²é€€å‡ºï¼ˆCtrl+C æˆ–å¼‚å¸¸ï¼‰ï¼Œç•™ä¸ªçª—å£è®©äººçœ‹æ¸…æŠ¥é”™
+echo ============================================================
+echo  mini¶ÁÊé ±¾µØ·şÎñ
+echo  ·ÃÎÊµØÖ·£º http://127.0.0.1:%PORT%/
+echo  ºóÌ¨Èë¿Ú£º http://127.0.0.1:%PORT%/admin/login
+echo  Í£Ö¹·şÎñ£º ¹Øµô±¾´°¿Ú£¬»ò°´ Ctrl+C
+echo ============================================================
 echo.
-echo æœåŠ¡å·²åœæ­¢ã€‚æŒ‰ä»»æ„é”®å…³é—­çª—å£ã€‚
-pause >nul
+echo ÕıÔÚÆô¶¯£¬¿´µ½ Uvicorn running on ¾ÍËµÃ÷ºÃÁË£¨Ô¼ 5-10 Ãë£©
+echo.
+
+start "" /min cmd /c "timeout /t 6 >nul & start http://127.0.0.1:%PORT%/"
+
+".venv\Scripts\python.exe" -m uvicorn main:app --host 127.0.0.1 --port %PORT%
+
+echo.
+echo ·şÎñÒÑÍË³ö¡£Èç¹ûÊÇÆô¶¯Ê§°Ü£¬ÍùÉÏ·­¿´±¨´íĞÅÏ¢¡£
+goto :end
+
+:novenv
+echo [´íÎó] ÕÒ²»µ½ .venv\Scripts\python.exe
+echo        ÏÈÔÚÏîÄ¿¸ùÄ¿Â¼Ö´ĞĞ£º python -m venv .venv
+echo        ÔÙÖ´ĞĞ£º .venv\Scripts\pip.exe install -r requirements.txt
+
+:end
+echo.
+pause

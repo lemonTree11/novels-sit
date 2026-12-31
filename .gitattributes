@@ -4,3 +4,7 @@
 *.sh            text eol=lf
 *.conf          text eol=lf
 deploy/*.service text eol=lf
+
+# Windows 批处理反过来：必须是 CRLF，LF 的 .bat 会被 cmd 解析错行
+# （另外 .bat 里的中文要用 GBK 存，cmd 按控制台代码页 936 读文件）
+*.bat           text eol=crlf
